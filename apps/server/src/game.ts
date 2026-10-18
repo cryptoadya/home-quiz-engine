@@ -44,8 +44,10 @@ function projectActiveGame(db: DatabaseSync, roomId: string, audience: Audience,
     state: 'QUESTION' as const, ...numbering, questionNumber: questionIndex! + 1, textRu: '', textEn: '', media: [],
   };
   const ordered = question.media?.filter(ref => ref.playBeforeTimer) ?? [];
+  const fullscreenMediaId = db.prepare('SELECT media_id FROM screen_video_focus WHERE session_id = ? AND question_id = ?').get(roomId, question.id)?.media_id as string | undefined;
   const common = { ...(preTimer ? { preTimer: { mediaId: preTimer, number: ordered.findIndex(ref => ref.mediaId === preTimer) + 1, total: ordered.length } } : {}), ...(audience === 'host' && reveal ? { nextAction: navigationAction(room.state, snapshot, roundIndex, questionIndex) } : {}), state: room.state as 'QUESTION' | 'ANSWERING' | 'ANSWER_REVEAL', type: question.type, ...(reveal ? { statistics: getRevealStats(db, roomId, question.id) } : {}), ...timer, ...numbering, questionNumber: questionIndex! + 1,
     questionId: question.id, textRu: question.textRu, textEn: question.textEn,
+    ...(fullscreenMediaId ? { fullscreenMediaId } : {}),
     ...(audience === 'host' || reveal ? { explanationRu: question.explanationRu ?? '', explanationEn: question.explanationEn ?? '' } : {}),
     media: (question.media ?? []).flatMap(ref => {
       const media = snapshot.media?.find(item => item.id === ref.mediaId);

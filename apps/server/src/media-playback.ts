@@ -87,12 +87,24 @@ export function controlMedia(db: DatabaseSync, roomId: string, questionId: unkno
     const room = getRoom(db, roomId);
     if (!room) return { status: 404, error: 'Room not found.' };
     if (room.closedAt || !['QUESTION', 'ANSWERING', 'ANSWER_REVEAL'].includes(room.state)
-      || !['play', 'pause', 'restart'].includes(action)) return { status: 409, error: 'Media control unavailable.' };
+      || !['play', 'pause', 'restart', 'fullscreen', 'inline'].includes(action)) return { status: 409, error: 'Media control unavailable.' };
     const { snapshot, round, questionIndex } = currentContent(db, roomId);
     const question = questionIndex === null ? undefined : round.questions[questionIndex];
     const media = snapshot.media?.find(item => item.id === mediaId);
     if (!question || question.id !== questionId || !question.media?.some(ref => ref.mediaId === mediaId)
       || !media || media.kind === 'image') return { status: 409, error: 'Current playable media not found.' };
+    if (action === 'fullscreen' || action === 'inline') {
+      if (media.kind !== 'video') return { status: 409, error: 'Only video can be expanded on Screen.' };
+      if (action === 'fullscreen') {
+        db.prepare(`INSERT INTO screen_video_focus (session_id, question_id, media_id) VALUES (?, ?, ?)
+          ON CONFLICT(session_id) DO UPDATE SET question_id = excluded.question_id, media_id = excluded.media_id`)
+          .run(roomId, question.id, mediaId);
+      } else {
+        db.prepare('DELETE FROM screen_video_focus WHERE session_id = ? AND question_id = ? AND media_id = ?').run(roomId, question.id, mediaId);
+      }
+      db.exec('COMMIT'); committed = true;
+      return { room };
+    }
     if (completeQuestionInTransaction(db, roomId, now)) {
       db.exec('COMMIT'); committed = true;
       return { room: getRoom(db, roomId)! };

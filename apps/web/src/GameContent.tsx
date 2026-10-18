@@ -60,7 +60,8 @@ export function RoundIntroContent({ round }: { round: RoundIntro }) {
 }
 
 export function QuestionContent({ question, host = false, onMediaControl, onMediaEnded, mediaBusy = false, localMediaControls = false }: { localMediaControls?: boolean; question: CurrentQuestion; host?: boolean; onMediaControl?: (mediaId: string, action: MediaAction) => void; mediaBusy?: boolean; onMediaEnded?: (mediaId: string, revision: number, duration: number) => void }) {
-  const featuredVideo = question.media?.find(media => media.kind === 'video' && (media.playback?.playing || media.mediaId === question.preTimer?.mediaId));
+  const fullscreenVideo = question.media?.find(media => media.kind === 'video' && media.mediaId === question.fullscreenMediaId);
+  const featuredVideo = (!host && fullscreenVideo) || question.media?.find(media => media.kind === 'video' && (media.playback?.playing || media.mediaId === question.preTimer?.mediaId));
   const visualCount = featuredVideo ? 1 : question.media?.filter(media => media.kind !== 'audio').length ?? 0;
   const { ref, overflow } = usePresentationLayout(JSON.stringify([question.questionId, question.textRu, question.textEn, question.state, featuredVideo?.mediaId,
     question.explanationRu, question.explanationEn, question.options, question.leftItems, question.rightItems, question.correctMapping]), visualCount, host);
@@ -79,8 +80,10 @@ export function QuestionContent({ question, host = false, onMediaControl, onMedi
     <h2 lang="ru">{question.textRu}</h2>
     <h2 lang="en">{question.textEn}</h2>
     </div>
-    <div className={host ? 'host-media' : 'question-media'} data-video-focus={Boolean(featuredVideo) || undefined}>{question.media?.map(media => media.kind === 'audio' || media.kind === 'video'
-      ? host ? <div key={media.mediaId}><p>{media.name} — {media.playback?.playing ? 'Воспроизводится' : 'Приостановлено'}</p>{(['play', 'pause', 'restart'] as const).map(action => <button key={action} aria-label={`${hostMediaActions[action]} ${media.name}`} disabled={mediaBusy || Boolean(question.preTimer && question.preTimer.mediaId !== media.mediaId)} onClick={() => onMediaControl?.(media.mediaId, action)}>{hostMediaActions[action]}</button>)}</div>
+    <div className={host ? 'host-media' : 'question-media'} data-fullscreen={!host && Boolean(fullscreenVideo) || undefined} data-video-focus={Boolean(featuredVideo) || undefined}>{question.media?.map(media => media.kind === 'audio' || media.kind === 'video'
+      ? host ? <div key={media.mediaId}><p>{media.name} — {media.playback?.playing ? 'Воспроизводится' : 'Приостановлено'}</p>{(['play', 'pause', 'restart'] as const).map(action => <button key={action} aria-label={`${hostMediaActions[action]} ${media.name}`} disabled={mediaBusy || Boolean(question.preTimer && question.preTimer.mediaId !== media.mediaId)} onClick={() => onMediaControl?.(media.mediaId, action)}>{hostMediaActions[action]}</button>)}
+        {media.kind === 'video' && <button aria-label={`${fullscreenVideo?.mediaId === media.mediaId ? 'Вернуть обычный вид' : 'На весь экран'} ${media.name}`} aria-pressed={fullscreenVideo?.mediaId === media.mediaId} disabled={mediaBusy || !onMediaControl} onClick={() => onMediaControl?.(media.mediaId, fullscreenVideo?.mediaId === media.mediaId ? 'inline' : 'fullscreen')}>{fullscreenVideo?.mediaId === media.mediaId ? 'Вернуть обычный вид' : 'На весь экран'}</button>}
+        </div>
         : <PlayableMedia key={`${question.questionId ?? ''}:${media.mediaId}`} featured={media.mediaId === featuredVideo?.mediaId} media={{ ...media, name: media.kind === 'video' ? 'Видео / Video' : 'Аудио / Audio' }} onEnded={onMediaEnded} localControls={localMediaControls} />
       : <MediaImage key={media.mediaId} src={media.mediaUrl} alt={host ? media.name : 'Изображение / Image'} className="question-image" />)}</div>
     {question.statistics && <p className="reveal-statistics">Верно / Correct: {question.statistics.correct} · Неверно / Wrong: {question.statistics.wrong} · Нет ответа / Unanswered: {question.statistics.unanswered}</p>}

@@ -635,6 +635,11 @@ const migrations: readonly { version: number; sql: string; rebuildForeignKeys?: 
       question_ids_json TEXT NOT NULL CHECK (json_valid(question_ids_json)),
       completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1))
     );` },
+  { version: 28, sql: `CREATE TABLE screen_video_focus (
+    session_id TEXT PRIMARY KEY REFERENCES game_sessions(id) ON DELETE CASCADE,
+    question_id TEXT NOT NULL,
+    media_id TEXT NOT NULL
+  );` },
 ];
 
 export function initializeDatabase(filePath = process.env.QUIZ_DB_PATH ?? defaultPath): DatabaseSync {

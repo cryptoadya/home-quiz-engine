@@ -32,6 +32,53 @@ async function ready(app: ReturnType<typeof request>) {
   return { quiz, base: `${base}/${question.id}`, question, changes };
 }
 
+test('Screen video size is persisted per question without changing playback or the timer', async () => {
+  const f = fixture();
+  try {
+    const { quiz, base, question, changes } = await ready(f.app);
+    const video = (await f.app.post(`/api/quizzes/${quiz.id}/media`).attach('file', readFileSync(new URL('./fixtures/media/sample.mp4', import.meta.url)), 'clip.mp4').expect(201)).body;
+    const audio = (await f.app.post(`/api/quizzes/${quiz.id}/media`).attach('file', readFileSync(new URL('./fixtures/media/sample.mp3', import.meta.url)), 'sound.mp3').expect(201)).body;
+    await f.app.put(base).send({ ...changes, media: [video, audio].map(item => ({ mediaId: item.id, playBeforeTimer: false })) }).expect(200);
+    const nextQuestion = (await f.app.post(`${base}/duplicate`).expect(201)).body;
+    const room = (await f.app.post(`/api/quizzes/${quiz.id}/rooms`).expect(201)).body;
+    const root = `/api/rooms/${room.id}`;
+    await f.app.post(`/api/rooms/code/${room.code}/players`).send({ name: 'Alice', language: 'en' }).expect(201);
+    await f.app.post(`${root}/start`).expect(200);
+    await f.app.post(`${root}/start-round`).expect(200);
+    const command = (id: string, action: string, q: string = question.id) => f.app.post(`${root}/media/${id}/${action}`).send({ questionId: q });
+    await command(video.id, 'fullscreen').expect(200);
+    assert.equal((await f.app.get(`${root}/game/screen`)).body.game.fullscreenMediaId, undefined, 'prepared questions stay private');
+    await f.app.post(`${root}/start-question`).expect(200);
+    await command(video.id, 'play').expect(200);
+    const playback = () => f.db.prepare('SELECT * FROM media_playback WHERE session_id = ?').all(room.id);
+    const timer = () => f.db.prepare('SELECT state, answer_started_at, answer_deadline_at FROM game_sessions WHERE id = ?').get(room.id);
+    const beforePlayback = playback(), beforeTimer = timer();
+    for (const action of ['fullscreen', 'inline', 'fullscreen']) {
+      await command(video.id, action).expect(200);
+      for (const audience of ['host', 'screen']) assert.equal((await f.app.get(`${root}/game/${audience}`)).body.game.fullscreenMediaId, action === 'fullscreen' ? video.id : undefined);
+      assert.deepEqual(playback(), beforePlayback);
+      assert.deepEqual(timer(), beforeTimer);
+    }
+    const reopened = initializeDatabase(f.path);
+    try {
+      assert.equal((await request(createApp(reopened)).get(`${root}/game/screen`)).body.game.fullscreenMediaId, video.id);
+    } finally { reopened.close(); }
+    await command(audio.id, 'fullscreen').expect(409);
+    await command(video.id, 'inline', 'stale').expect(409);
+    assert.equal((await f.app.get(`${root}/game/screen`)).body.game.fullscreenMediaId, video.id);
+    assert.equal((await f.app.get(`${root}/game/player`)).body.game, undefined);
+    // Reusing the same clip in another question must not carry over its display mode.
+    f.db.prepare('UPDATE game_sessions SET answer_deadline_at = ? WHERE id = ?').run(new Date(Date.now() - 1).toISOString(), room.id);
+    await command(video.id, 'pause').expect(200);
+    await f.app.post(`${root}/next`).expect(200);
+    await f.app.post(`${root}/start-question`).expect(200);
+    assert.equal((await f.app.get(`${root}/game/screen`)).body.game.questionId, nextQuestion.id);
+    assert.equal((await f.app.get(`${root}/game/screen`)).body.game.fullscreenMediaId, undefined);
+    await f.app.post(`${root}/close`).expect(200);
+    await command(video.id, 'fullscreen').expect(409);
+  } finally { f.close(); }
+});
+
 test('upload/list/content/delete use stable identities, safe names and quiz isolation; restart persists', async () => {
   const f = fixture();
   try {
@@ -374,12 +421,20 @@ test('frozen audio/video ranges, authoritative controls, ordered media, realtime
       assert.ok(states.slice(0, 2).every(state => state.game.media.filter((item: any) => item.playback?.playing).length <= 1));
       assert.ok(media.every(item => !JSON.stringify(states[2]).includes(item.id)));
       assert.equal(states[2].game, undefined);
+      if (action === 'fullscreen' || action === 'inline') {
+        for (const state of states.slice(0, 2)) assert.equal(state.game.fullscreenMediaId, action === 'fullscreen' ? media[index].id : undefined);
+      }
       return states[1].game.media;
     };
     let projected = await command(0, 'play');
     assert.equal(projected[0].playback.playing, true);
     projected = await command(2, 'play');
     assert.equal(projected[0].playback.playing, false); assert.equal(projected[2].playback.playing, true);
+    const videoRevision = projected[2].playback.revision;
+    projected = await command(2, 'fullscreen');
+    assert.equal(projected[2].playback.revision, videoRevision);
+    projected = await command(2, 'inline');
+    assert.equal(projected[2].playback.revision, videoRevision);
     projected = await command(2, 'pause');
     assert.equal(projected[2].playback.playing, false); assert.ok(projected[2].playback.positionSeconds > 0);
     projected = await command(0, 'restart');

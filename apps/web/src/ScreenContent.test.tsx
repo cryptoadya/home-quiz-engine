@@ -1,7 +1,7 @@
 import './test-dom';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
 import { QuestionContent } from './GameContent';
 import { previewContent } from './QuizPreview';
@@ -9,6 +9,47 @@ import type { CurrentQuestion } from './lobby';
 import type { Question, Option, Pair } from './Questions';
 
 afterEach(cleanup);
+
+test('Host can expand only videos on Screen and return to the ordinary view', () => {
+  const question: CurrentQuestion = { state: 'ANSWERING', roundNumber: 1, questionNumber: 1, questionCount: 1, textRu: '', textEn: '', media: [
+    { mediaId: 'video', name: 'clip.mp4', kind: 'video', mediaUrl: '/video' },
+    { mediaId: 'audio', name: 'sound.mp3', kind: 'audio', mediaUrl: '/audio' },
+  ] };
+  const commands: unknown[] = [];
+  const props = { host: true, onMediaControl: (id: string, action: string) => commands.push([id, action]) };
+  const view = render(createElement(QuestionContent, { ...props, question }));
+  const expand = view.getByRole('button', { name: 'На весь экран clip.mp4' });
+  assert.equal(expand.getAttribute('aria-pressed'), 'false');
+  assert.equal(view.queryByRole('button', { name: /На весь экран sound/ }), null);
+  fireEvent.click(expand);
+  assert.deepEqual(commands, [['video', 'fullscreen']]);
+  view.rerender(createElement(QuestionContent, { ...props, question: { ...question, fullscreenMediaId: 'video' } }));
+  const collapse = view.getByRole('button', { name: 'Вернуть обычный вид clip.mp4' });
+  assert.equal(collapse.getAttribute('aria-pressed'), 'true');
+  fireEvent.click(collapse);
+  assert.deepEqual(commands.at(-1), ['video', 'inline']);
+});
+
+test('expanding and collapsing Screen video preserves its element, position and playback attempt', () => {
+  const oldPause = window.HTMLMediaElement.prototype.pause;
+  window.HTMLMediaElement.prototype.pause = () => {};
+  try {
+    const question: CurrentQuestion = { state: 'ANSWERING', questionId: 'q', roundNumber: 1, questionNumber: 1, questionCount: 1, textRu: '', textEn: '', media: [
+      { mediaId: 'video', name: 'clip.mp4', kind: 'video', mediaUrl: '/video', playback: { playing: true, positionSeconds: 12, serverNow: 0, revision: 1 } },
+    ] };
+    const view = render(createElement(QuestionContent, { question }));
+    const video = view.container.querySelector('video')!;
+    video.currentTime = 12;
+    view.rerender(createElement(QuestionContent, { question: { ...question, fullscreenMediaId: 'video' } }));
+    assert.equal(view.container.querySelector('.question-media')?.getAttribute('data-fullscreen'), 'true');
+    assert.equal(view.container.querySelector('video'), video);
+    assert.equal(video.currentTime, 12);
+    view.rerender(createElement(QuestionContent, { question }));
+    assert.equal(view.container.querySelector('.question-media')?.getAttribute('data-fullscreen'), null);
+    assert.equal(view.container.querySelector('video'), video);
+    assert.equal(video.currentTime, 12);
+  } finally { cleanup(); window.HTMLMediaElement.prototype.pause = oldPause; }
+});
 
 test('Reveal warns about overflowing explanation or answer content even when the question fits', () => {
   const originalObserver = globalThis.ResizeObserver;

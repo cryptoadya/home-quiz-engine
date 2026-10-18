@@ -173,6 +173,7 @@ Mobile-first. Host action labels, phases, connection status, confirmations and e
 - Start Game / Start Round
 - Pause / Resume
 - Play / Pause / Restart current media
+- Expand video on Screen / Return to the ordinary view, without restarting playback or changing the timer. The selected video fills the Screen viewport with its proportions preserved; Host controls remain on Host. The display mode survives reconnects and is scoped to the current question.
 - Next Question / Next Round
 - Wait for Player / Continue Without Player
 - Kick Player

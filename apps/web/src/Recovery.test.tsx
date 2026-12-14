@@ -337,3 +337,53 @@ test('returning to a visible Player tab requests a fresh authenticated socket sn
     else Reflect.deleteProperty(dom.window.document, 'hidden');
   }
 });
+
+test('visible Player retries a disconnected transport immediately, including when the network returns', async () => {
+  const live = socket(); save();
+  Object.assign(live, { connected: false });
+  const connect = mock.method(live, 'connect');
+  const disconnect = mock.method(live, 'disconnect');
+  globalThis.fetch = async () => Response.json(identity);
+  const view = show('/play/ABCDE');
+  await waitFor(() => assert.equal(connect.mock.callCount(), 1));
+  const hidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  try {
+    await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')); });
+    assert.equal(connect.mock.callCount(), 2);
+    assert.equal(disconnect.mock.callCount(), 1);
+    await act(async () => { window.dispatchEvent(new dom.window.Event('online')); });
+    assert.equal(connect.mock.callCount(), 3);
+    await act(async () => { live.emit('player:removed', { roomId: room.id }); });
+    window.dispatchEvent(new dom.window.Event('online'));
+    assert.equal(connect.mock.callCount(), 3);
+    view.unmount();
+    window.dispatchEvent(new dom.window.Event('online'));
+    assert.equal(connect.mock.callCount(), 3);
+  } finally {
+    if (hidden) Object.defineProperty(document, 'hidden', hidden);
+    else Reflect.deleteProperty(document, 'hidden');
+  }
+});
+
+test('visible but unresponsive Player connection is replaced unless a fresh state arrives', async () => {
+  const live = socket(); save();
+  Object.assign(live, { connected: true });
+  const connect = mock.method(live, 'connect');
+  globalThis.fetch = async () => Response.json(identity);
+  show('/play/ABCDE');
+  await waitFor(() => assert.equal(connect.mock.callCount(), 1));
+  const hidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  try {
+    document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    await act(async () => { live.emit('lobby:state', { room }); });
+    await new Promise(resolve => setTimeout(resolve, 1600));
+    assert.equal(connect.mock.callCount(), 1);
+    document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    await waitFor(() => assert.equal(connect.mock.callCount(), 2), { timeout: 3000 });
+  } finally {
+    if (hidden) Object.defineProperty(document, 'hidden', hidden);
+    else Reflect.deleteProperty(document, 'hidden');
+  }
+});

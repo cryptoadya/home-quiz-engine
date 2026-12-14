@@ -134,7 +134,9 @@ test('legacy scalar answers migrate without changing submissions, timestamps, sn
     db.close(); db = initializeDatabase(path);
     assert.deepEqual(db.prepare('SELECT * FROM player_answers').get(), before);
     assert.deepEqual(getGameSnapshot(db, room.id), snapshot);
-    assert.deepEqual(submitAnswer(db, room.id, { ...input, optionId: f.options[1].id }, () => 999999), { ...(accepted as any), inserted: false });
+    assert.ok('inserted' in accepted && accepted.inserted);
+    assert.equal(accepted.playerId, identity.player.id);
+    assert.deepEqual(submitAnswer(db, room.id, { ...input, optionId: f.options[1].id }, () => 999999), { submission: accepted.submission, inserted: false });
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });

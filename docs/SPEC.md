@@ -140,8 +140,12 @@ Refresh/temporary Wi-Fi loss/browser reopen should restore the player via sessio
 
 ## Disconnect semantics
 
-If a player disconnects **before accepted Submit** during an active question:
-- auto-pause timer;
+Hiding a tab alone does not pause play. When the server detects the loss of a participating player's last authenticated connection **before accepted Submit** during an active question (including required pre-timer media), allow 3 seconds to reconnect. The Host sees the connection loss immediately. Media and the server timer keep running during this interval. A return authenticated for the same player and room cancels the pending pause automatically, without Host action or extra time.
+
+On returning to a visible tab or regaining network access, immediately refresh the authenticated subscription or retry a disconnected transport. A stale connection that fails to return fresh state must be retried. During answering, each accepted Submit updates Host and Screen progress and the submitter's tabs without forcing other players to reload their question. Reveal still reaches everyone.
+
+If the player remains disconnected after 3 seconds, recheck eligibility for that same question. An accepted answer, exclusion, removal, deadline, Reveal, question change or closure takes precedence. Manual pauses stay under Host control. When resuming an existing pause, check for missing responders before restarting play. If the question is still active and the player still needs to answer:
+- auto-pause timer and active media;
 - Host is notified;
 - Screen shows `Пауза / Paused` over current screen;
 - Host chooses **Wait for Player** or **Continue Without Player**.

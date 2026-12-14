@@ -25,7 +25,7 @@ import { getRound } from './rounds.js';
 import { validateQuizReadiness } from './validation.js';
 import { duplicateQuestion, duplicateRound } from './authoring-copy.js';
 
-export function createApp(db: DatabaseSync, lobbyChanged: (roomId: string) => void = () => {}, presence: PlayerPresenceChecker = absentPlayerPresence) {
+export function createApp(db: DatabaseSync, lobbyChanged: (roomId: string, submittingPlayerId?: string) => void = () => {}, presence: PlayerPresenceChecker = absentPlayerPresence) {
   const app = express();
   app.use(express.json());
   app.get('/api/network', (_request, response) => {
@@ -245,7 +245,7 @@ export function createApp(db: DatabaseSync, lobbyChanged: (roomId: string) => vo
       const { status, ...body } = result;
       return response.status(status).json(body);
     }
-    if (result.inserted) lobbyChanged(request.params.roomId);
+    if (result.inserted) lobbyChanged(request.params.roomId, result.playerId);
     return response.json(result.submission);
   });
   app.post('/api/rooms/:roomId/reconnect', (request, response) => {

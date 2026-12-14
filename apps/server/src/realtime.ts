@@ -1,3 +1,4 @@
+import { currentContent } from './snapshot.js';
 import { registerScreenCheck } from './screen-check.js';
 import { completeMedia } from './media-playback.js';
 import { createDeadlineManager } from './deadlines.js';
@@ -12,7 +13,14 @@ import { getSurfaceState, type Audience } from './game.js';
 
 const channel = (roomId: string, audience: Audience) => `lobby:${roomId}:${audience}`;
 
-export function createQuizServer(db: DatabaseSync) {
+function scheduleDisconnect(callback: () => void, delay: number) {
+  const timer = setTimeout(callback, delay);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
+export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect) {
+  const pending = new Map<string, () => void>();
   const presence = new Map<string, Set<string>>();
   const isPlayerPresent = (roomId: string, playerId: string) => (presence.get(`${roomId}:${playerId}`)?.size ?? 0) > 0;
   function broadcastPresence(roomId: string) {
@@ -21,7 +29,7 @@ export function createQuizServer(db: DatabaseSync) {
       io.to(channel(roomId, 'host')).emit('lobby:state', state);
     }
   }
-  function broadcast(roomId: string) {
+  function broadcast(roomId: string, submittingPlayerId?: string) {
     const active = new Set(listPlayers(db, roomId).map(player => player.id));
     for (const socket of io.sockets.sockets.values()) {
       const identity = socket.data.playerIdentity as { roomId: string; playerId: string } | undefined;
@@ -32,20 +40,47 @@ export function createQuizServer(db: DatabaseSync) {
     }
     for (const audience of ['host', 'screen', 'player'] as const) {
       const state = getSurfaceState(db, roomId, audience, Date.now(), isPlayerPresent);
-      if (state) io.to(channel(roomId, audience)).emit('lobby:state', state);
+      if (state && audience === 'player' && submittingPlayerId && state.room.state === 'ANSWERING') {
+        // Other players' private projections did not change. Keep all submitter tabs in sync.
+        for (const id of presence.get(`${roomId}:${submittingPlayerId}`) ?? []) {
+          io.sockets.sockets.get(id)?.emit('lobby:state', state);
+        }
+      } else if (state) io.to(channel(roomId, audience)).emit('lobby:state', state);
       else io.to(channel(roomId, audience)).emit('lobby:error', { error: 'Room no longer exists. The quiz was deleted.' });
     }
   }
   const deadlines = createDeadlineManager(db, broadcast);
-  const app = createApp(db, roomId => {
+  const app = createApp(db, (roomId, submittingPlayerId) => {
     deadlines.sync(roomId);
-    broadcast(roomId);
+    broadcast(roomId, submittingPlayerId);
   }, isPlayerPresent);
   const server = createServer(app);
   const io = new Server(server);
   registerScreenCheck(io, db);
-  // Presence is process-local. Only an observed loss of the last authenticated
-  // socket invokes the durable transaction; an empty registry at startup does not.
+  function activeQuestion(roomId: string) {
+    const active = db.prepare(`SELECT 1 FROM game_sessions WHERE id = ? AND closed_at IS NULL
+      AND (state = 'ANSWERING' OR (state = 'QUESTION' AND pre_timer_media_id IS NOT NULL))`).get(roomId);
+    if (!active) return;
+    const { round, questionIndex } = currentContent(db, roomId);
+    return round.questions[questionIndex!].id;
+  }
+
+  // The grace period belongs to one observed loss, never to an empty registry at startup.
+  function deferPause(roomId: string, playerId: string, key: string) {
+    const questionId = activeQuestion(roomId);
+    if (!questionId) return;
+    const cancel = schedule(() => {
+      if (pending.get(key) !== cancel) return;
+      pending.delete(key);
+      if (isPlayerPresent(roomId, playerId) || activeQuestion(roomId) !== questionId) return;
+      if (autoPauseForDisconnectedPlayer(db, roomId, playerId)) {
+        deadlines.sync(roomId);
+        broadcast(roomId);
+      }
+    }, 3000);
+    pending.set(key, cancel);
+  }
+
   io.on('connection', socket => {
     let screenRoom: string | undefined;
     socket.on('media:ended', (input: unknown, acknowledge?: (result: { accepted: boolean }) => void) => {
@@ -66,14 +101,14 @@ export function createQuizServer(db: DatabaseSync) {
         sockets.delete(socket.id);
         if (sockets.size === 0) {
           presence.delete(key);
-          if (autoPauseForDisconnectedPlayer(db, previous.roomId, previous.playerId)) {
-            deadlines.sync(previous.roomId);
-            broadcast(previous.roomId);
-          } else broadcastPresence(previous.roomId);
+          deferPause(previous.roomId, previous.playerId, key);
+          broadcastPresence(previous.roomId);
         }
       }
       if (next) {
         const key = `${next.roomId}:${next.playerId}`;
+        pending.get(key)?.();
+        pending.delete(key);
         const sockets = presence.get(key) ?? new Set<string>();
         const wasAbsent = sockets.size === 0;
         sockets.add(socket.id);
@@ -116,6 +151,10 @@ export function createQuizServer(db: DatabaseSync) {
     });
   });
   deadlines.recover();
-  server.on('close', () => deadlines.stop());
+  server.on('close', () => {
+    deadlines.stop();
+    for (const cancel of pending.values()) cancel();
+    pending.clear();
+  });
   return { app, server, io, deadlines };
 }

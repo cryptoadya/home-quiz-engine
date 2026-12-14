@@ -5,6 +5,7 @@ import request from 'supertest';
 import { io as connect, type Socket } from 'socket.io-client';
 import { initializeDatabase } from './db.js';
 import { createApp } from './app.js';
+import { disconnectClock } from '../test/disconnect-clock.js';
 import { createQuizServer } from './realtime.js';
 import { createQuiz } from './quizzes.js';
 import { createRound } from './rounds.js';
@@ -44,7 +45,8 @@ const stable = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item) 
 test('fresh Host/Screen subscriptions and Player identity restore every major game state', async () => {
   const db = initializeDatabase(':memory:');
   const f = await fixture(db);
-  const { server, io } = createQuizServer(db);
+  const grace = disconnectClock();
+  const { server, io } = createQuizServer(db, grace.schedule);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const api = request(server);
   const sockets: Socket[] = [];
@@ -57,7 +59,7 @@ test('fresh Host/Screen subscriptions and Player identity restore every major ga
   }
   async function disconnect(socket: Socket) {
     const done = once(io.sockets.sockets.get(socket.id!)!, 'disconnect');
-    socket.disconnect(); await done;
+    socket.disconnect(); await done; grace.expire();
   }
   async function restore(state: string, closed = false) {
     const before = db.prepare('SELECT * FROM game_sessions WHERE id = ?').get(f.room.id);
@@ -184,3 +186,35 @@ for (const state of ['ANSWERING', 'manual', 'player_disconnect', 'ANSWER_REVEAL'
     } finally { manager.stop(); db.close(); }
   });
 }
+
+test('grace expiry respects an answer accepted offline and cannot pause a later question', async () => {
+  const db = initializeDatabase(':memory:');
+  const f = await fixture(db);
+  const grace = disconnectClock();
+  const { server, io } = createQuizServer(db, grace.schedule);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const api = request(server);
+  const player = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { transports: ['websocket'], autoConnect: false });
+  const token = f.identities[0].token;
+  async function loseSocket() {
+    player.connect(); await once(player, 'connect');
+    const fresh = once(player, 'lobby:state');
+    player.emit('lobby:subscribe', { roomId: f.room.id, audience: 'player', token }); await fresh;
+    const lost = once(io.sockets.sockets.get(player.id!)!, 'disconnect');
+    player.disconnect(); await lost;
+  }
+  try {
+    for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
+    const q = f.questions[0];
+    await loseSocket();
+    await api.post(`${f.root}/answers`).send({ token, questionId: q.question.id, optionId: q.options[0].id }).expect(200);
+    grace.expire();
+    assert.equal((await api.get(f.root)).body.state, 'ANSWERING');
+    await loseSocket();
+    await api.post(`${f.root}/answers`).send({ token: f.identities[1].token, questionId: q.question.id, optionId: q.options[0].id }).expect(200);
+    await api.post(`${f.root}/next`).expect(200);
+    await api.post(`${f.root}/start-question`).expect(200);
+    grace.expire();
+    assert.equal((await api.get(f.root)).body.state, 'ANSWERING');
+  } finally { player.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
+});

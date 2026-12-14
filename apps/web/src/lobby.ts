@@ -111,10 +111,28 @@ export function useLobby(roomId: string | undefined, audience: Audience, token?:
       socket.emit('lobby:subscribe', { roomId, audience, ...(audience === 'player' ? { token } : {}) });
     };
     socket.on('connect', subscribe);
-    const restoreVisible = () => { if (!document.hidden && socket.connected) subscribe(); };
+    let revoked = false;
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const reconnect = () => {
+      // Reset Socket.IO's pending backoff before requesting a fresh connection.
+      socket.disconnect();
+      socket.connect();
+    };
+    const restoreVisible = () => {
+      if (document.hidden || revoked) return;
+      clearTimeout(recoveryTimer);
+      if (!socket.connected) return reconnect();
+      // A suspended phone may still report a dead transport as connected.
+      recoveryTimer = setTimeout(() => {
+        if (active && !revoked && !document.hidden) reconnect();
+      }, 1500);
+      subscribe();
+    };
     document.addEventListener('visibilitychange', restoreVisible);
+    window.addEventListener('online', restoreVisible);
     socket.on('lobby:state', (snapshot: LobbyState) => {
       if (!active || snapshot.room.id !== roomId) return;
+      clearTimeout(recoveryTimer);
       if (audience === 'screen') {
         for (const [key, completion] of pendingMediaCompletions) {
           if (completion.roomId === roomId && !completionIsCurrent(completion, snapshot)) {
@@ -132,12 +150,23 @@ export function useLobby(roomId: string | undefined, audience: Audience, token?:
       receivedSnapshot = true;
       setState(snapshot); setError(''); setConnected(true);
     });
-    socket.on('player:removed', (body: { roomId: string }) => { if (body.roomId === roomId) { revision.current++; setRemoved(true); setState(null); } });
-    socket.on('lobby:error', (body: { error: string }) => { revision.current++; subscribed.current = false; clearInFlight(); setState(null); setError(body.error); setConnected(false); });
+    socket.on('player:removed', (body: { roomId: string }) => {
+      if (body.roomId !== roomId) return;
+      revoked = true;
+      clearTimeout(recoveryTimer);
+      revision.current++; setRemoved(true); setState(null);
+    });
+    socket.on('lobby:error', (body: { error: string }) => { clearTimeout(recoveryTimer); revision.current++; subscribed.current = false; clearInFlight(); setState(null); setError(body.error); setConnected(false); });
     socket.on('disconnect', () => { subscribed.current = false; clearInFlight(); setConnected(false); });
     socket.on('connect_error', () => { subscribed.current = false; clearInFlight(); setConnected(false); });
     socket.connect();
-    return () => { revision.current++; active = false; subscribed.current = false; clearInFlight(); document.removeEventListener('visibilitychange', restoreVisible); socket.removeAllListeners(); socket.disconnect(); socketRef.current = null; };
+    return () => {
+      revision.current++; active = false; subscribed.current = false;
+      clearInFlight(); clearTimeout(recoveryTimer);
+      document.removeEventListener('visibilitychange', restoreVisible);
+      window.removeEventListener('online', restoreVisible);
+      socket.removeAllListeners(); socket.disconnect(); socketRef.current = null;
+    };
   }, [roomId, audience, token, clearInFlight, sendPending]);
   return { state, refresh, error, connected, removed, reportMediaEnded };
 }

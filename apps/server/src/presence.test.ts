@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { once } from 'node:events';
+import { once, on } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { initializeDatabase } from './db.js';
 import { createQuiz } from './quizzes.js';
 import { createRound } from './rounds.js';
 import { createQuestion, createOption } from './questions.js';
+import { disconnectClock } from '../test/disconnect-clock.js';
 import { createQuizServer } from './realtime.js';
 import { createApp } from './app.js';
 import { startQuestion, getSurfaceState } from './game.js';
@@ -145,11 +146,18 @@ for (const state of ['LOBBY', 'ROUND_INTRO', 'QUESTION', 'ANSWER_REVEAL', 'ROUND
   });
 }
 
+async function nextPause(socket: Socket) {
+  for await (const [snapshot] of on(socket, 'lobby:state', { signal: AbortSignal.timeout(3000) })) {
+    if (snapshot.room.state === 'PAUSED') return snapshot;
+  }
+}
+
 for (const replacement of ['disconnect', 'audience', 'room', 'identity', 'invalid']) test(`last-socket ${replacement} pauses; two tabs, same identity resubscribe and reconnect are safe`, async () => {
   const db = initializeDatabase(':memory:');
   const f = await fixture(db);
   const other = await fixture(db);
-  const { server, io } = createQuizServer(db);
+  const grace = disconnectClock();
+  const { server, io } = createQuizServer(db, grace.schedule);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const api = request(server);
   const sockets: Socket[] = [];
@@ -179,12 +187,14 @@ for (const replacement of ['disconnect', 'audience', 'room', 'identity', 'invali
     assert.equal(row(db, f.room.id).state, 'ANSWERING');
     // Drain prior broadcasts with fresh snapshots before observing the loss.
     for (const [socket, audience, token] of [[host, 'host'], [screen, 'screen'], [b, 'player', f.identities[1].token]] as const) await subscribe(socket, { roomId: f.room.id, audience, token });
-    const updates = [host, screen, b].map(socket => event(socket));
+    const updates = [host, screen, b].map(nextPause);
     if (replacement === 'disconnect') await disconnect(a);
     else await subscribe(a, replacement === 'audience' ? { roomId: f.room.id, audience: 'screen' }
       : replacement === 'room' ? { roomId: other.room.id, audience: 'player', token: other.identities[0].token }
       : replacement === 'identity' ? { roomId: f.room.id, audience: 'player', token: f.identities[2].token }
       : { roomId: f.room.id, audience: 'player', token: 'invalid' }, replacement === 'invalid' ? 'lobby:error' : 'lobby:state');
+    assert.equal(row(db, f.room.id).state, 'ANSWERING');
+    grace.expire();
     const [h, s, p] = await Promise.all(updates);
     assert.equal(h.game.disconnectedPlayer.name, 'Alice'); assert.equal(h.game.reason, 'player_disconnect');
     assert.equal(s.room.state, 'PAUSED'); assert.equal(s.game.disconnectedPlayer, undefined);
@@ -224,7 +234,7 @@ for (const replacement of ['disconnect', 'audience', 'room', 'identity', 'invali
       const listener = (state: any) => { if (state.game?.disconnectedPlayer?.name === 'Bob') { clearTimeout(timeout); host.off('lobby:state', listener); resolve(state); } };
       host.on('lobby:state', listener);
     });
-    await disconnect(b);
+    await disconnect(b); grace.expire();
     assert.equal((await bobUpdate).game.disconnectedPlayer.name, 'Bob');
     await api.post(`${f.root}/close`).expect(200);
   } finally { sockets.forEach(socket => socket.disconnect()); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
@@ -407,7 +417,8 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     questions.push({ question, options });
   }
   db.prepare("UPDATE session_players SET removed_at = 'before start' WHERE id = ?").run(f.identities[2].player.id);
-  const { server, io } = createQuizServer(db);
+  const grace = disconnectClock();
+  const { server, io } = createQuizServer(db, grace.schedule);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const api = request(server);
   const sockets: Socket[] = [];
@@ -429,7 +440,7 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     await api.post(`${f.root}/start`).expect(200); await api.post(`${f.root}/start-round`).expect(200); await api.post(`${f.root}/start-question`).expect(200);
     // Refresh subscription to drain earlier Host states.
     const fresh = event(host); host.emit('lobby:subscribe', { roomId: f.room.id, audience: 'host' }); await fresh;
-    const paused = event(host); await disconnect(alice); assert.equal((await paused).room.state, 'PAUSED');
+    const paused = nextPause(host); await disconnect(alice); grace.expire(); assert.equal((await paused).room.state, 'PAUSED');
     const frozen = row(db, f.room.id);
     await api.post(`${f.root}/wait-for-player`).expect(409);
     const returned = event(host); alice = await open('player', f.identities[0].token);
@@ -440,7 +451,7 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     assert.equal(Date.parse(String(resumed.answer_deadline_at)) - Date.parse(String(resumed.answer_started_at)), frozen.paused_remaining_ms);
     await submit(0, 0); await submit(0, 1);
     await api.post(`${f.root}/next`).expect(200); await api.post(`${f.root}/start-question`).expect(200);
-    await submit(1, 1); await disconnect(alice);
+    await submit(1, 1); await disconnect(alice); grace.expire();
     assert.equal(row(db, f.room.id).state, 'PAUSED');
     await api.post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
     assert.equal(row(db, f.room.id).state, 'ANSWER_REVEAL'); assert.equal(row(db, f.room.id).answer_deadline_at, null);
@@ -454,7 +465,7 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     const next = (await api.post(`${f.root}/reconnect`).send({ token: f.identities[0].token }).expect(200)).body.game;
     assert.equal(next.excluded, false); assert.equal(next.options.length, 2);
     assert.equal((await api.get(`${f.root}/game/host`)).body.game.answers.expected, 2);
-    await disconnect(alice); assert.equal(row(db, f.room.id).state, 'PAUSED');
+    await disconnect(alice); grace.expire(); assert.equal(row(db, f.room.id).state, 'PAUSED');
     alice = await open('player', f.identities[0].token);
     await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200); await submit(2, 0); await submit(2, 1);
     assert.equal(row(db, f.room.id).state, 'ANSWER_REVEAL');
@@ -485,7 +496,8 @@ for (const preTimer of [false, true]) for (const scenario of ['continue', 'wait'
     const directory = mkdtempSync(join(tmpdir(), 'quiz-multi-disconnect-'));
     const db = initializeDatabase(join(directory, 'quiz.sqlite'));
     const f = await fixture(db, preTimer);
-    const { server, io } = createQuizServer(db);
+    const grace = disconnectClock();
+    const { server, io } = createQuizServer(db, grace.schedule);
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const api = request(server);
     const sockets: Socket[] = [];
@@ -517,6 +529,7 @@ for (const preTimer of [false, true]) for (const scenario of ['continue', 'wait'
       if (scenario === 'excluded') db.prepare('INSERT INTO question_exclusions VALUES (?, ?, ?)').run(f.room.id, f.question.id, f.identities[1].player.id);
       if (scenario === 'removed') await api.post(`${f.root}/players/${f.identities[1].player.id}/kick`).send({ confirmed: true }).expect(200);
       await disconnect(tabs[0]);
+      grace.expire();
       const frozen = row(db, f.room.id), frozenMedia = media();
       if (scenario === 'three') {
         // Disconnect the remaining roster in reverse order; decisions must use roster order.
@@ -615,4 +628,70 @@ for (const preTimer of [false, true]) test(`manual resume checks absent particip
     await host.post(`${f.root}/continue-without-player`).send(target).expect(200);
     assert.equal(row(db, f.room.id).state, preTimer ? 'QUESTION' : 'ANSWERING');
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('real three-second grace cancels on authenticated return and pauses only after a sustained loss', async () => {
+  const db = initializeDatabase(':memory:');
+  const f = await fixture(db);
+  const { server, io } = createQuizServer(db);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const api = request(server);
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const player = connect(url, { transports: ['websocket'], autoConnect: false });
+  const screen = connect(url, { transports: ['websocket'], autoConnect: false });
+  async function subscribe(socket: Socket, audience: string) {
+    socket.connect(); await once(socket, 'connect');
+    const fresh = event(socket);
+    socket.emit('lobby:subscribe', { roomId: f.room.id, audience, token: f.identities[0].token });
+    return fresh;
+  }
+  async function drop() {
+    const done = once(io.sockets.sockets.get(player.id!)!, 'disconnect');
+    player.disconnect(); await done;
+  }
+  try {
+    for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
+    await subscribe(player, 'player'); await subscribe(screen, 'screen');
+    const before = row(db, f.room.id);
+    await drop();
+    assert.equal(row(db, f.room.id).state, 'ANSWERING');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal((await subscribe(player, 'player')).room.state, 'ANSWERING');
+    await new Promise(resolve => setTimeout(resolve, 2700));
+    assert.deepEqual(row(db, f.room.id), before);
+    const paused = once(screen, 'lobby:state', { signal: AbortSignal.timeout(6000) });
+    const start = performance.now();
+    await drop();
+    assert.equal((await paused)[0].room.state, 'PAUSED');
+    assert.ok(performance.now() - start >= 2990);
+    assert.equal((await subscribe(player, 'player')).room.state, 'PAUSED');
+  } finally { player.disconnect(); screen.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
+});
+
+test('answer progress refreshes only the submitting player tabs until Reveal', async () => {
+  const db = initializeDatabase(':memory:');
+  const f = await fixture(db);
+  const { server, io } = createQuizServer(db);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const api = request(server);
+  const tabs: Socket[] = [];
+  const phases: string[][] = [];
+  try {
+    for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
+    for (const index of [0, 0, 1, 2]) {
+      const socket = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { transports: ['websocket'], forceNew: true });
+      tabs.push(socket); await once(socket, 'connect');
+      const fresh = event(socket);
+      socket.emit('lobby:subscribe', { roomId: f.room.id, audience: 'player', token: f.identities[index].token });
+      await fresh;
+      const seen: string[] = []; phases.push(seen);
+      socket.on('lobby:state', state => seen.push(state.room.state));
+    }
+    for (const [index, identity] of f.identities.entries()) {
+      const updates = (index === 0 ? tabs.slice(0, 2) : index === 1 ? [tabs[2]] : tabs).map(tab => event(tab));
+      await api.post(`${f.root}/answers`).send({ token: identity.token, questionId: f.question.id, optionId: f.options[0].id }).expect(200);
+      await Promise.all(updates);
+    }
+    assert.deepEqual(phases, [['ANSWERING', 'ANSWER_REVEAL'], ['ANSWERING', 'ANSWER_REVEAL'], ['ANSWERING', 'ANSWER_REVEAL'], ['ANSWER_REVEAL']]);
+  } finally { tabs.forEach(tab => tab.disconnect()); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
 });

@@ -33,7 +33,7 @@ export function getAnswerCounts(db: DatabaseSync, roomId: string, questionId: st
 }
 
 export function submitAnswer(db: DatabaseSync, roomId: string, body: unknown, clock: () => number = Date.now):
-  { status: number; error: string; code?: string } | { submission: Submission; inserted: boolean } {
+  { status: number; error: string; code?: string } | { submission: Submission; inserted: false } | { submission: Submission; inserted: true; playerId: string } {
   const input = body as { token?: unknown; questionId?: unknown; optionId?: unknown; optionIds?: unknown; mapping?: unknown } | null;
   if (!input || Array.isArray(input) || typeof input !== 'object'
     || typeof input.token !== 'string' || typeof input.questionId !== 'string' || !input.questionId) {
@@ -84,6 +84,6 @@ export function submitAnswer(db: DatabaseSync, roomId: string, body: unknown, cl
     completeQuestionInTransaction(db, roomId, now);
     db.exec('COMMIT');
     committed = true;
-    return { submission: getSubmission(db, roomId, question.id, identity.player.id), inserted: true };
+    return { submission: getSubmission(db, roomId, question.id, identity.player.id), inserted: true, playerId: identity.player.id };
   } finally { if (!committed) db.exec('ROLLBACK'); }
 }

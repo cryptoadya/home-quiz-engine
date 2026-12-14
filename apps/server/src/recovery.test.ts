@@ -112,8 +112,8 @@ test('fresh Host/Screen subscriptions and Player identity restore every major ga
     await restore('PAUSED');
     host = (await api.get(`${f.root}/game/host`)).body;
     assert.equal(host.game.disconnectedPlayer.present, true);
-    await api.post(`${f.root}/wait-for-player`).expect(200);
-    await disconnect(bob); await api.post(`${f.root}/continue-without-player`).expect(200);
+    await api.post(`${f.root}/wait-for-player`).send(host.game.pauseTarget).expect(200);
+    await disconnect(bob); await api.post(`${f.root}/continue-without-player`).send((await api.get(`${f.root}/game/host`)).body.game.pauseTarget).expect(200);
     await restore('ANSWER_REVEAL');
     const result = (await api.post(`${f.root}/reconnect`).send({ token: f.identities[1].token })).body.game;
     assert.deepEqual(result.result, { outcome: 'unanswered', points: 0 });
@@ -123,7 +123,7 @@ test('fresh Host/Screen subscriptions and Player identity restore every major ga
     assert.equal(next.excluded, false); assert.equal(next.options.length, 2);
     await open('player', f.identities[1].token);
     const alice = (await open('player', f.identities[0].token)).socket;
-    await disconnect(alice); await api.post(`${f.root}/continue-without-player`).expect(200);
+    await disconnect(alice); await api.post(`${f.root}/continue-without-player`).send((await api.get(`${f.root}/game/host`)).body.game.pauseTarget).expect(200);
     await restore('ANSWERING');
     const excluded = (await api.post(`${f.root}/reconnect`).send({ token: f.identities[0].token })).body.game;
     assert.equal(excluded.excluded, true); assert.deepEqual(excluded.options, []);

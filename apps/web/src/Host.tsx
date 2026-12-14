@@ -1,4 +1,4 @@
-import { request as api } from './request';
+import { request as api, RequestError } from './request';
 import { hostError, hostHint, hostPhases } from './host-messages';
 import { ThemeSurface } from './themes/ThemeSurface';
 import { Countdown } from './Countdown';
@@ -18,6 +18,8 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
 
   async function start(action: 'start' | 'start-round' | 'start-question' | NavigationAction | 'pause' | 'resume' | 'wait-for-player' | 'continue-without-player' = 'start') {
     if (action === 'start' && !window.confirm('Начать игру? Состав игроков и содержание викторины будут зафиксированы.')) return;
+    const target = (action === 'continue-without-player' || action === 'wait-for-player') && state?.game?.state === 'PAUSED'
+      ? state.game.pauseTarget : undefined;
     if (action === 'continue-without-player') {
       const name = state?.game?.state === 'PAUSED' ? state.game.disconnectedPlayer?.name : 'Игрок';
       if (!window.confirm(`Продолжить без игрока ${name}? За этот вопрос он получит 0 очков и сможет вернуться со следующего вопроса.`)) return;
@@ -25,9 +27,17 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
     setBusy(true);
     setError('');
     try {
-      await api(`/api/rooms/${roomId}/${action}`, { method: 'POST' });
+      await api(`/api/rooms/${roomId}/${action}`, {
+        method: 'POST',
+        ...(target ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target) } : {}),
+      });
       await refresh();
-    } catch (cause) { setError(hostError(cause)); }
+    } catch (cause) {
+      setError(hostError(cause));
+      if (target && cause instanceof RequestError && cause.status === 409) {
+        await refresh().catch(error => setError(hostError(error)));
+      }
+    }
     finally { setBusy(false); }
   }
 

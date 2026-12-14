@@ -69,8 +69,19 @@ export function createRoom(db: DatabaseSync, quizId: string, nextCode = generate
 }
 
 export function closeRoom(db: DatabaseSync, id: string): Room | null {
-  db.prepare('UPDATE game_sessions SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(new Date().toISOString(), id);
-  return getRoom(db, id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const closed = db.prepare('UPDATE game_sessions SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(new Date().toISOString(), id);
+    // Final Results already froze totals in game_history. Never clean up a previously closed session.
+    if (closed.changes) {
+      db.prepare('DELETE FROM player_answers WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM question_scores WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM question_exclusions WHERE session_id = ?').run(id);
+    }
+    const room = getRoom(db, id);
+    db.exec('COMMIT');
+    return room;
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 
 export function startRoom(db: DatabaseSync, id: string): { room: Room } | { status: 404 | 409; error: string; validation?: QuizValidation } {

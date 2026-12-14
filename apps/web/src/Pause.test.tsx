@@ -181,7 +181,8 @@ test('accepted Player answer survives socket disconnect without displaying an in
 
 test('Host reconnect enables Wait without confirmation and resumes; Continue requires explicit confirmation', async () => {
   const live = socket();
-  const disconnect = (present: boolean) => ({ ...paused, game: { ...paused.game, reason: 'player_disconnect', disconnectedPlayer: { id: 'a', name: 'Alice', present } } });
+  const pauseTarget = { playerId: 'a', questionId: 'q', revision: 3 };
+  const disconnect = (present: boolean) => ({ ...paused, game: { ...paused.game, pauseTarget, reason: 'player_disconnect', disconnectedPlayer: { id: 'a', name: 'Alice', present } } });
   let snapshot: unknown = disconnect(false);
   const commands: string[] = [];
   const confirmations: string[] = [];
@@ -189,6 +190,7 @@ test('Host reconnect enables Wait without confirmation and resumes; Continue req
   mock.method(dom.window, 'confirm', (message: string) => { confirmations.push(String(message)); return confirm; });
   globalThis.fetch = async (url, init) => {
     if (init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init.body)), pauseTarget);
       commands.push(String(url).split('/').at(-1)!);
       snapshot = { room: { ...room, state: 'ANSWERING' }, game: { ...question, state: 'ANSWERING', timer: timer(Date.now(), 10000) } };
     }

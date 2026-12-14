@@ -39,6 +39,11 @@ async function fixture(db: ReturnType<typeof initializeDatabase>, preTimer = fal
   return { api, room, identities, root, question, options };
 }
 const row = (db: ReturnType<typeof initializeDatabase>, id: string) => db.prepare('SELECT * FROM game_sessions WHERE id = ?').get(id)!;
+function pauseTarget(db: ReturnType<typeof initializeDatabase>, roomId: string) {
+  const game = getSurfaceState(db, roomId, 'host')!.game;
+  assert.ok(game && 'pauseTarget' in game && game.pauseTarget);
+  return game.pauseTarget;
+}
 const event = (socket: Socket, name = 'lobby:state') => once(socket, name, { signal: AbortSignal.timeout(3000) }).then(([value]) => value);
 
 test('Player subscription requires a valid room-scoped roster identity and never leaks its token', async () => {
@@ -93,7 +98,7 @@ for (const offset of [-10000, 0, 1]) test(`disconnect transaction at deadline ${
       assert.ok(host && 'content' in host && host.content);
       const { content: hostContent, ...hostPause } = host as any;
       assert.equal(hostContent.state, 'ANSWERING');
-      assert.deepEqual(hostPause, { state: 'PAUSED', pausedFromState: 'ANSWERING', remainingMs: 10000, reason: 'player_disconnect', disconnectedPlayer: { id: f.identities[0].player.id, name: 'Alice', present: false } });
+      assert.deepEqual(hostPause, { state: 'PAUSED', pausedFromState: 'ANSWERING', remainingMs: 10000, reason: 'player_disconnect', pauseTarget: { playerId: f.identities[0].player.id, questionId: f.question.id, revision: 1 }, disconnectedPlayer: { id: f.identities[0].player.id, name: 'Alice', present: false } });
       const { content: screenContent, ...screenPause } = getSurfaceState(db, f.room.id, 'screen')!.game as any;
       assert.equal(screenContent.state, 'ANSWERING');
       assert.equal(JSON.stringify(screenContent).includes('isCorrect'), false);
@@ -207,7 +212,7 @@ for (const replacement of ['disconnect', 'audience', 'room', 'identity', 'invali
     if (a.connected) await disconnect(a);
     await open('player', f.identities[2].token);
     assert.deepEqual(row(db, f.room.id), frozen);
-    await api.post(`${f.root}/wait-for-player`).expect(200);
+    await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
     await api.post(`${f.root}/answers`).send({ token: f.identities[0].token, questionId: f.question.id, optionId: f.options[0].id }).expect(200);
     await disconnect(finalTab);
     assert.equal(row(db, f.room.id).state, 'ANSWERING');
@@ -243,9 +248,9 @@ test('restart preserves auto-pause metadata; empty runtime presence never pauses
     assert.equal(getSurfaceState(db, f.room.id, 'host')!.game!.state, 'PAUSED');
     assert.equal((getSurfaceState(db, f.room.id, 'host')!.game as { disconnectedPlayer: { name: string } }).disconnectedPlayer.name, 'Alice');
     runtime.deadlines.stop(); await new Promise<void>(resolve => runtime.io.close(() => resolve()));
-    await request(createApp(db)).post(`${f.root}/continue-without-player`).expect(200);
+    await request(createApp(db)).post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
     assert.equal(row(db, f.room.id).state, 'PAUSED');
-    await request(createApp(db, () => {}, () => true)).post(`${f.root}/wait-for-player`).expect(200);
+    await request(createApp(db, () => {}, () => true)).post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
     assert.equal(row(db, f.room.id).pause_reason, null); assert.equal(row(db, f.room.id).paused_player_id, null);
     db.close(); db = initializeDatabase(path);
     runtime = createQuizServer(db);
@@ -265,13 +270,13 @@ test('migration 13 preserves Phase 4A pauses and enforces reason invariants', as
     const players = db.prepare('SELECT * FROM session_players').all();
     const source = readFileSync(new URL('./db.ts', import.meta.url), 'utf8');
     const schema = source.split('version: 12,')[1].split('sql: `')[1].split('INSERT INTO game_sessions_new')[0].replace('CREATE TABLE game_sessions_new', 'CREATE TABLE old_sessions');
-    const columns = Object.keys(before).filter(key => !['pause_reason', 'paused_player_id', 'pre_timer_media_id', 'is_test'].includes(key)).join(', ');
+    const columns = Object.keys(before).filter(key => !['pause_reason', 'paused_player_id', 'pre_timer_media_id', 'is_test', 'pause_revision'].includes(key)).join(', ');
     db.exec('PRAGMA foreign_keys = OFF');
     db.exec(`${schema} INSERT INTO old_sessions SELECT ${columns} FROM game_sessions;
       DROP TRIGGER delete_quiz_lobbies; DROP TABLE game_sessions; ALTER TABLE old_sessions RENAME TO game_sessions;
       CREATE UNIQUE INDEX game_sessions_active_code ON game_sessions(code) WHERE closed_at IS NULL;
       CREATE TRIGGER delete_quiz_lobbies BEFORE DELETE ON quizzes BEGIN DELETE FROM game_sessions WHERE quiz_id = OLD.id AND state = 'LOBBY'; END;
-      DROP TABLE question_exclusions; DELETE FROM schema_migrations WHERE version >= 13 AND version < 17`);
+      DROP TABLE question_exclusions; DELETE FROM schema_migrations WHERE version >= 13 AND version < 17; DELETE FROM schema_migrations WHERE version = 29`);
     db.exec('ALTER TABLE media_playback DROP COLUMN resume_on_game_resume; DELETE FROM schema_migrations WHERE version IN (23, 24); ALTER TABLE questions DROP COLUMN explanation_ru; ALTER TABLE questions DROP COLUMN explanation_en; ALTER TABLE rounds DROP COLUMN art_media_id; DELETE FROM schema_migrations WHERE version = 26; ALTER TABLE questions DROP COLUMN media_json; DROP TABLE media; DELETE FROM schema_migrations WHERE version = 21; ALTER TABLE questions DROP COLUMN show_correct_count; DELETE FROM schema_migrations WHERE version = 20');
     db.close(); db = initializeDatabase(path);
     assert.deepEqual(row(db, f.room.id), before); assert.equal(before.pause_reason, 'manual'); assert.equal(before.paused_player_id, null);
@@ -293,14 +298,14 @@ test('Wait requires live presence and preserves frozen time and expected respond
     pause.autoPauseForDisconnectedPlayer(db, f.room.id, f.identities[0].player.id);
     const frozen = row(db, f.room.id);
     await f.api.post(`${f.root}/resume`).expect(409);
-    await f.api.post(`${f.root}/wait-for-player`).expect(409).expect(({ body }) => assert.equal(body.error, 'Player has not reconnected yet.'));
+    await f.api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(409).expect(({ body }) => assert.equal(body.error, 'Player has not reconnected yet.'));
     assert.deepEqual(row(db, f.room.id), frozen);
     let present = false;
     const api = request(createApp(db, () => {}, (roomId, playerId) => roomId === f.room.id && (playerId !== f.identities[0].player.id || present)));
     assert.equal((await api.get(`${f.root}/game/host`)).body.game.disconnectedPlayer.present, false);
     present = true;
     assert.equal((await api.get(`${f.root}/game/host`)).body.game.disconnectedPlayer.present, true);
-    await api.post(`${f.root}/wait-for-player`).expect(200);
+    await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
     const resumed = row(db, f.room.id);
     assert.equal(resumed.state, 'ANSWERING');
     assert.equal(Date.parse(String(resumed.answer_deadline_at)) - Date.parse(String(resumed.answer_started_at)), frozen.paused_remaining_ms);
@@ -330,7 +335,7 @@ for (const immediate of [false, true]) test(`Continue excludes only current ques
     if (immediate) for (const identity of f.identities.slice(1)) await f.api.post(`${f.root}/answers`).send({ token: identity.token, questionId: f.question.id, optionId: f.options[0].id }).expect(200);
     pause.autoPauseForDisconnectedPlayer(db, f.room.id, f.identities[0].player.id);
     const remaining = row(db, f.room.id).paused_remaining_ms;
-    await request(createApp(db, () => {}, () => true)).post(`${f.root}/continue-without-player`).expect(200);
+    await request(createApp(db, () => {}, () => true)).post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
     assert.equal(row(db, f.room.id).state, immediate ? 'ANSWER_REVEAL' : 'ANSWERING');
     if (immediate) { assert.equal(row(db, f.room.id).answer_deadline_at, null); assert.equal(row(db, f.room.id).answer_started_at, null); }
     assert.equal(row(db, f.room.id).pause_reason, null);
@@ -346,7 +351,7 @@ for (const immediate of [false, true]) test(`Continue excludes only current ques
       await f.api.post(`${f.root}/answers`).send({ token: f.identities[0].token, questionId: f.question.id, optionId: f.options[0].id }).expect(409);
       assert.equal(pause.autoPauseForDisconnectedPlayer(db, f.room.id, f.identities[0].player.id), false);
       assert.equal(pause.autoPauseForDisconnectedPlayer(db, f.room.id, f.identities[1].player.id), true);
-      await request(createApp(db, () => {}, () => true)).post(`${f.root}/continue-without-player`).expect(200);
+      await request(createApp(db, () => {}, () => true)).post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
       // Exclusions survive restart; only Carol is still expected.
       db.close(); db = initializeDatabase(path);
       const api = request(createApp(db));
@@ -430,14 +435,14 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     const returned = event(host); alice = await open('player', f.identities[0].token);
     assert.equal((await returned).game.disconnectedPlayer.present, true);
     assert.deepEqual(row(db, f.room.id), frozen);
-    await api.post(`${f.root}/wait-for-player`).expect(200);
+    await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
     const resumed = row(db, f.room.id);
     assert.equal(Date.parse(String(resumed.answer_deadline_at)) - Date.parse(String(resumed.answer_started_at)), frozen.paused_remaining_ms);
     await submit(0, 0); await submit(0, 1);
     await api.post(`${f.root}/next`).expect(200); await api.post(`${f.root}/start-question`).expect(200);
     await submit(1, 1); await disconnect(alice);
     assert.equal(row(db, f.room.id).state, 'PAUSED');
-    await api.post(`${f.root}/continue-without-player`).expect(200);
+    await api.post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
     assert.equal(row(db, f.room.id).state, 'ANSWER_REVEAL'); assert.equal(row(db, f.room.id).answer_deadline_at, null);
     alice = await open('player', f.identities[0].token);
     const result = (await api.post(`${f.root}/reconnect`).send({ token: f.identities[0].token }).expect(200)).body.game;
@@ -451,7 +456,7 @@ test('two-player realtime smoke: Wait, Continue to Reveal, reconnect, and next-q
     assert.equal((await api.get(`${f.root}/game/host`)).body.game.answers.expected, 2);
     await disconnect(alice); assert.equal(row(db, f.room.id).state, 'PAUSED');
     alice = await open('player', f.identities[0].token);
-    await api.post(`${f.root}/wait-for-player`).expect(200); await submit(2, 0); await submit(2, 1);
+    await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200); await submit(2, 0); await submit(2, 1);
     assert.equal(row(db, f.room.id).state, 'ANSWER_REVEAL');
     await api.post(`${f.root}/close`).expect(200);
   } finally { sockets.forEach(socket => socket.disconnect()); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
@@ -521,19 +526,19 @@ for (const preTimer of [false, true]) for (const scenario of ['continue', 'wait'
       if (scenario === 'wait') {
         await api.post(`${f.root}/wait-for-player`).expect(409);
         await open(0);
-        await api.post(`${f.root}/wait-for-player`).expect(200);
+        await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
       } else if (scenario === 'kick') {
         await api.post(`${f.root}/players/${f.identities[0].player.id}/kick`).send({ confirmed: true }).expect(200);
-      } else await api.post(`${f.root}/continue-without-player`).expect(200);
+      } else await api.post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
       const pending = scenario === 'three' ? ordered.filter(p => p.player.id !== f.identities[0].player.id)
         : ['continue', 'wait', 'kick'].includes(scenario) ? [f.identities[1]] : [];
-      for (const identity of pending) {
-        assert.deepEqual({ ...row(db, f.room.id) }, { ...frozen, paused_player_id: identity.player.id });
+      for (const [index, identity] of pending.entries()) {
+        assert.deepEqual({ ...row(db, f.room.id) }, { ...frozen, pause_revision: Number(frozen.pause_revision) + index + 1, paused_player_id: identity.player.id });
         assert.deepEqual(media(), frozenMedia);
         const host = (await api.get(`${f.root}/game/host`).expect(200)).body;
         assert.equal(host.game.disconnectedPlayer.id, identity.player.id);
         assert.equal(host.game.disconnectedPlayer.present, false);
-        await api.post(`${f.root}/continue-without-player`).expect(200);
+        await api.post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
       }
       const resolved = row(db, f.room.id);
       const reveal = !preTimer && ['three', 'reveal'].includes(scenario);
@@ -555,3 +560,59 @@ for (const preTimer of [false, true]) for (const scenario of ['continue', 'wait'
     }
   });
 }
+
+test('Host decisions are bound to the displayed player, question and disconnect revision', async () => {
+  const db = initializeDatabase(':memory:');
+  try {
+    const f = await fixture(db);
+    const api = request(createApp(db, () => {}, () => true));
+    await api.post(`${f.root}/start`).expect(200);
+    await api.post(`${f.root}/start-round`).expect(200);
+    await api.post(`${f.root}/start-question`).expect(200);
+    const alice = f.identities[0].player.id;
+    pause.autoPauseForDisconnectedPlayer(db, f.room.id, alice);
+    const target = (await api.get(`${f.root}/game/host`)).body.game.pauseTarget;
+    await api.post(`${f.root}/continue-without-player`).expect(409);
+    assert.equal(target.playerId, alice);
+    assert.equal(target.questionId, f.question.id);
+    await api.post(`${f.root}/wait-for-player`).send(target).expect(200);
+    pause.autoPauseForDisconnectedPlayer(db, f.room.id, alice);
+    const current = (await api.get(`${f.root}/game/host`)).body.game.pauseTarget;
+    for (const action of ['wait-for-player', 'continue-without-player']) {
+      for (const stale of [target, { ...current, playerId: 'other' }, { ...current, questionId: 'other' }]) {
+        await api.post(`${f.root}/${action}`).send(stale).expect(409);
+      }
+    }
+    await f.api.post(`${f.root}/continue-without-player`).send(current).expect(200);
+    await f.api.post(`${f.root}/continue-without-player`).send(current).expect(409);
+    assert.equal(db.prepare('SELECT count(*) n FROM question_exclusions').get()!.n, 1);
+  } finally { db.close(); }
+});
+
+for (const preTimer of [false, true]) test(`manual resume checks absent participants without unfreezing (preTimer=${preTimer})`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quiz-manual-'));
+  const db = initializeDatabase(join(dir, 'quiz.sqlite'));
+  try {
+    const f = await fixture(db, preTimer);
+    const api = f.api;
+    await api.post(`${f.root}/start`).expect(200);
+    await api.post(`${f.root}/start-round`).expect(200);
+    await api.post(`${f.root}/start-question`).expect(200);
+    if (!preTimer) await api.post(`${f.root}/answers`).send({ token: f.identities[0].token, questionId: f.question.id, optionId: f.options[0].id }).expect(200);
+    else db.prepare('INSERT INTO question_exclusions VALUES (?, ?, ?)').run(f.room.id, f.question.id, f.identities[0].player.id);
+    await api.post(`${f.root}/pause`).expect(200);
+    const frozen = row(db, f.room.id);
+    const media = db.prepare('SELECT * FROM media_playback').all();
+    const bob = f.identities[1].player.id;
+    const host = request(createApp(db, () => {}, (_, id) => id === f.identities[2].player.id));
+    await host.post(`${f.root}/resume`).expect(200);
+    const after = row(db, f.room.id);
+    assert.equal(after.state, 'PAUSED');
+    assert.equal(after.paused_player_id, bob);
+    assert.equal(after.paused_remaining_ms, frozen.paused_remaining_ms);
+    assert.deepEqual(db.prepare('SELECT * FROM media_playback').all(), media);
+    const target = (await host.get(`${f.root}/game/host`)).body.game.pauseTarget;
+    await host.post(`${f.root}/continue-without-player`).send(target).expect(200);
+    assert.equal(row(db, f.room.id).state, preTimer ? 'QUESTION' : 'ANSWERING');
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});

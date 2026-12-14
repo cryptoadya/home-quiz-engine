@@ -243,6 +243,7 @@ test('Matching text/images and ordered question media use shared rendering and f
     const root = view.getByRole('region', { name: 'Question preview' });
     const panel = within(root);
     assert.ok(panel.getByRole('button', { name: '1. Кот' }));
+    assert.equal(panel.getByRole('button', { name: 'Собака' }).previousElementSibling === null, true);
     assert.equal(panel.queryByRole('button', { name: '1. Cat' }), null);
     assert.equal(panel.queryByLabelText('Clip'), null);
     const images = panel.getAllByRole('img');

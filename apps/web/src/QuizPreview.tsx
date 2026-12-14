@@ -54,6 +54,8 @@ export function previewContent({ quizId, quiz, question, options, pairs, media, 
   const sideIds = pairs.map(() => ({ leftId: opaqueId(), rightId: opaqueId() }));
   const leftItems = pairs.map((pair, index) => sideItem(pair.left, sideIds[index].leftId));
   const rightItems = pairs.map((pair, index) => sideItem(pair.right, sideIds[index].rightId));
+  // Keep the visual sample stable without displaying the authored pairs row by row.
+  if (rightItems.length > 1) rightItems.push(rightItems.shift()!);
   const correctMapping = sideIds;
   const matching = question.type === 'matching';
   if (player) {

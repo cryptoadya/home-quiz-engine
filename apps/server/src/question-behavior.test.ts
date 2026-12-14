@@ -81,8 +81,8 @@ for (const legacyFlag of [false, true]) for (const shuffle of [false, true]) for
         assert.deepEqual(game.rightItems.map((i: any) => i.id), content.rightItems.map(i => i.id));
         if (!shuffle) {
           assert.deepEqual(game.leftItems.map((i: any) => i.text), q.pairs!.map(p => p.left.kind === 'text' ? p.left.textEn : ''));
-          assert.deepEqual(game.rightItems.map((i: any) => i.text), q.pairs!.map(p => p.right.kind === 'text' ? p.right.textEn : ''));
         }
+        assert.ok(game.leftItems.some((item: any, i: number) => !content.correctMapping.some(pair => pair.leftId === item.id && pair.rightId === game.rightItems[i].id)));
         for (const [i, mapping] of content.correctMapping.entries()) {
           assert.equal(game.leftItems.find((item: any) => item.id === mapping.leftId).text, `Left ${i}`);
           assert.equal(game.rightItems.find((item: any) => item.id === mapping.rightId).text, `Right ${i}`);

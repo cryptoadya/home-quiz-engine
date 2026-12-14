@@ -640,6 +640,7 @@ const migrations: readonly { version: number; sql: string; rebuildForeignKeys?: 
     question_id TEXT NOT NULL,
     media_id TEXT NOT NULL
   );` },
+  { version: 29, sql: 'ALTER TABLE game_sessions ADD COLUMN pause_revision INTEGER NOT NULL DEFAULT 0' },
 ];
 
 export function initializeDatabase(filePath = process.env.QUIZ_DB_PATH ?? defaultPath): DatabaseSync {

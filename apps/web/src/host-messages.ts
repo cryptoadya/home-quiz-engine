@@ -30,6 +30,7 @@ const errors: Record<string, string> = {
   'Game has already started.': 'Игра уже началась. Дождитесь обновления экрана.',
   'At least one active player is required.': 'Для начала игры нужен хотя бы один игрок.',
   'Quiz is not ready. Review the validation problems.': 'Викторина не готова. Исправьте ошибки в Admin.',
+  'Disconnect pause has changed.': 'Состояние игры изменилось. Проверьте текущего игрока.',
   'Player has not reconnected yet.': 'Игрок ещё не подключился. Дождитесь его возвращения или продолжите без него.',
   'Question has completed.': 'Вопрос уже завершён. Дождитесь обновления экрана.',
   'Use Wait for Player or Continue Without Player to resolve this pause.': 'Дождитесь игрока или выберите «Продолжить без игрока».',

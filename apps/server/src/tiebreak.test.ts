@@ -93,6 +93,8 @@ test('only first-place finalists answer reserve questions; elimination and winne
     await api.post(`${root}/show-winner`).expect(200);
     assert.deepEqual((await api.get(`${root}/game/screen`)).body.game.leaderboard.map((p: { displayName: string }) => p.displayName), ['Bob']);
     const history = (await api.get('/api/history')).body;
+    await api.post(`${root}/close`).expect(200);
+    assert.deepEqual((await api.get('/api/history')).body, history);
     assert.deepEqual(history[0].tiebreak.winnerIds, [players[1].player.id]);
     assert.deepEqual(history[0].players.map((p: { totalPoints: number }) => p.totalPoints), [1, 1, 1, 0]);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }

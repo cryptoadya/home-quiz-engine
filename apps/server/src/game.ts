@@ -71,10 +71,13 @@ function projectGame(db: DatabaseSync, roomId: string, audience: Audience, now: 
   const room = getRoom(db, roomId)!;
   if (room.closedAt || audience === 'player') return null;
   if (room.state === 'PAUSED') {
-    const row = db.prepare('SELECT paused_from_state, paused_remaining_ms, pause_reason, paused_player_id FROM game_sessions WHERE id = ?').get(roomId)!;
+    const row = db.prepare('SELECT paused_from_state, paused_remaining_ms, pause_reason, paused_player_id, pause_revision FROM game_sessions WHERE id = ?').get(roomId)!;
     const content = projectActiveGame(db, roomId, audience, now, String(row.paused_from_state));
     return { ...(content ? { content } : {}), state: 'PAUSED' as const, pausedFromState: String(row.paused_from_state), remainingMs: row.paused_remaining_ms as number | null,
       ...(audience === 'host' ? { reason: row.pause_reason as 'manual' | 'player_disconnect',
+        ...(row.paused_player_id && content && 'questionId' in content ? {
+          pauseTarget: { playerId: String(row.paused_player_id), questionId: content.questionId, revision: Number(row.pause_revision) },
+        } : {}),
         disconnectedPlayer: row.paused_player_id === null ? null : {
           id: String(row.paused_player_id),
           present: presence(roomId, String(row.paused_player_id)),

@@ -101,6 +101,9 @@ test('completed real game appears once with stable timestamp, final roster/total
     f.restart();
     assert.deepEqual(await history(f), entries);
     await f.api.post(`${game.root}/close`).expect(200);
+    for (const table of ['player_answers', 'question_scores', 'question_exclusions']) {
+      assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table} WHERE session_id = ?`).get(game.room.id)!.n, 0, table);
+    }
     await f.api.post(`${game.root}/close`).expect(200);
     f.restart();
     assert.deepEqual(await history(f), entries);
@@ -178,5 +181,25 @@ test('Phase 8C migration preserves available frozen identity without inventing o
     assert.equal(identity.completed_at, null); assert.equal(identity.players_json, null);
     await f.api.post(`${game.root}/show-winner`).expect(200);
     assert.deepEqual(await history(f), []);
+  } finally { f.close(); }
+});
+
+test('closing a new room preserves details of previously closed games, including on repeated close', async () => {
+  const f = fixture();
+  try {
+    const old = await start(f);
+    await play(f, old);
+    f.db.prepare('UPDATE game_sessions SET closed_at = ? WHERE id = ?').run(new Date().toISOString(), old.room.id);
+    const details = () => f.db.prepare('SELECT * FROM player_answers WHERE session_id = ?').all(old.room.id);
+    const saved = details();
+    assert.ok(saved.length);
+    f.restart();
+    const current = await start(f);
+    await play(f, current);
+    f.db.prepare('INSERT INTO question_exclusions VALUES (?, ?, ?)').run(current.room.id, f.questions[0].id, current.identities[0].player.id);
+    await f.api.post(`${current.root}/close`).expect(200);
+    await f.api.post(`${old.root}/close`).expect(200);
+    assert.deepEqual(details(), saved);
+    assert.equal(f.db.prepare('SELECT count(*) n FROM question_exclusions WHERE session_id = ?').get(current.room.id)!.n, 0);
   } finally { f.close(); }
 });

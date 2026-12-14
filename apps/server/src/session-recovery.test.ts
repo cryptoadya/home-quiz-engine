@@ -65,7 +65,7 @@ test('real session keeps normal gameplay, frozen content/media and restart ident
     assert.equal(f.db.prepare('SELECT snapshot_json FROM game_sessions WHERE id = ?').get(room.id)!.snapshot_json, frozen);
     assert.deepEqual(readFileSync(mediaFile(f.db, room.id, media.id, true)), image);
     await f.api.get(`/api/rooms/${room.id}/media/${media.id}/content`).expect(200);
-    await f.api.post(`/api/rooms/${room.id}/resume`).expect(200);
+    await request(createApp(f.db, () => {}, () => true)).post(`/api/rooms/${room.id}/resume`).expect(200);
     const answering = (await f.api.post(`/api/rooms/${room.id}/reconnect`).send({ token: identity.token }).expect(200)).body;
     assert.equal(answering.game.text, 'Question');
     assert.doesNotMatch(JSON.stringify(answering), /isCorrect|correctOption|mediaUrl/);

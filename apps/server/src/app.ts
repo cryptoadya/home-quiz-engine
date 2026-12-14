@@ -9,7 +9,7 @@ import { constants, openSync, closeSync, fstatSync, createReadStream, realpathSy
 import { getGameSnapshot } from './snapshot.js';
 import { uploadFailure, deleteMedia, getMedia, listMedia, mediaAvailable, mediaFile, mediaUpload, persistUpload, referencesError } from './media.js';
 import { createPair, deletePair, getPair, listPairs, reorderPairs, updatePair, validatePairChanges } from './matching.js';
-import { pauseGame, resumeGame, waitForPlayer, continueWithoutPlayer, absentPlayerPresence, type PlayerPresenceChecker } from './pause.js';
+import { pauseGame, resumeGame, resolveDisconnectPause, absentPlayerPresence, type PlayerPresenceChecker } from './pause.js';
 import { navigate, type NavigationAction } from './navigation.js';
 import { submitAnswer } from './answers.js';
 import { getSurfaceState, getPlayerGame, startRound, startQuestion } from './game.js';
@@ -173,9 +173,12 @@ export function createApp(db: DatabaseSync, lobbyChanged: (roomId: string) => vo
       return response.status(result.status).json({ error: result.error });
     });
   }
-  for (const [action, command] of [['pause', pauseGame], ['resume', resumeGame], ['wait-for-player', (db: DatabaseSync, roomId: string) => waitForPlayer(db, roomId, presence)], ['continue-without-player', (db: DatabaseSync, roomId: string) => continueWithoutPlayer(db, roomId, Date.now, presence)]] as const) {
+  for (const action of ['pause', 'resume', 'wait-for-player', 'continue-without-player'] as const) {
     app.post(`/api/rooms/:roomId/${action}`, (request, response) => {
-      const result = command(db, request.params.roomId);
+      const { roomId } = request.params;
+      const result = action === 'pause' ? pauseGame(db, roomId)
+        : action === 'resume' ? resumeGame(db, roomId, Date.now, presence)
+        : resolveDisconnectPause(db, roomId, action === 'continue-without-player', presence, Date.now, request.body ?? null);
       if ('room' in result) {
         lobbyChanged(result.room.id);
         return response.json(result.room);

@@ -13,8 +13,15 @@ export function matchingContent(roomId: string, question: Content, shuffleAnswer
     const content = pair[side];
     return { id: id(pair.id, side), ...content,
       ...(content.kind === 'image' ? { mediaUrl: `/api/rooms/${roomId}/media/${content.mediaId}/content` } : {}) };
-  }), shuffleAnswers, roomId, question.id, side);
-  return { leftItems: items('left'), rightItems: items('right'), correctMapping: pairs.map(pair => ({ leftId: id(pair.id, 'left'), rightId: id(pair.id, 'right') })) };
+  }), side === 'right' || shuffleAnswers, roomId, question.id, side === 'right' && !shuffleAnswers ? 'right-only' : side);
+  const leftItems = items('left'), rightItems = items('right');
+  const correctMapping = pairs.map(pair => ({ leftId: id(pair.id, 'left'), rightId: id(pair.id, 'right') }));
+  const byLeft = new Map(correctMapping.map(pair => [pair.leftId, pair.rightId]));
+  // Independent permutations can still put every pair on the same row.
+  if (pairs.length > 1 && leftItems.every((item, i) => byLeft.get(item.id) === rightItems[i].id)) {
+    rightItems.push(rightItems.shift()!);
+  }
+  return { leftItems, rightItems, correctMapping };
 }
 export function validMapping(value: unknown, content: ReturnType<typeof matchingContent>): value is Mapping {
   if (!Array.isArray(value) || value.length !== content.leftItems.length) return false;

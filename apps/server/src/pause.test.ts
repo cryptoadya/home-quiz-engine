@@ -270,7 +270,7 @@ test('migration 12 preserves every migration 11 state and all dependent rows', a
       DROP TRIGGER delete_quiz_lobbies; DROP TABLE game_sessions; ALTER TABLE old_sessions RENAME TO game_sessions;
       CREATE UNIQUE INDEX game_sessions_active_code ON game_sessions(code) WHERE closed_at IS NULL;
       CREATE TRIGGER delete_quiz_lobbies BEFORE DELETE ON quizzes BEGIN DELETE FROM game_sessions WHERE quiz_id = OLD.id AND state = 'LOBBY'; END;
-      DROP TABLE question_exclusions; DELETE FROM schema_migrations WHERE version >= 12 AND version < 17`);
+      DROP TABLE question_exclusions; DELETE FROM schema_migrations WHERE version >= 12 AND version < 17; DELETE FROM schema_migrations WHERE version = 29`);
     db.exec('ALTER TABLE media_playback DROP COLUMN resume_on_game_resume; DELETE FROM schema_migrations WHERE version IN (23, 24); ALTER TABLE questions DROP COLUMN explanation_ru; ALTER TABLE questions DROP COLUMN explanation_en; ALTER TABLE rounds DROP COLUMN art_media_id; DELETE FROM schema_migrations WHERE version = 26; ALTER TABLE questions DROP COLUMN media_json; DROP TABLE media; DELETE FROM schema_migrations WHERE version = 21; ALTER TABLE questions DROP COLUMN show_correct_count; DELETE FROM schema_migrations WHERE version = 20');
     db.close(); db = initializeDatabase(path);
     for (const table of tables) assert.deepEqual(db.prepare(`SELECT * FROM ${table}`).all(), before[table]);
@@ -289,7 +289,8 @@ test('live Pause/Resume reaches all audiences, subscription restores Pause, and 
   const { server, io, deadlines } = createQuizServer(db);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const sockets = ['host', 'screen', 'player'].map(() => connect(url, { transports: ['websocket'], forceNew: true }));
+  const audiences = ['host', 'screen', 'player', 'player'];
+  const sockets = audiences.map(() => connect(url, { transports: ['websocket'], forceNew: true }));
   const api = request(server);
   const next = (socket: typeof sockets[number]) => new Promise<any>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Missing pause broadcast')), 3000);
@@ -299,7 +300,7 @@ test('live Pause/Resume reaches all audiences, subscription restores Pause, and 
     await Promise.all(sockets.map(socket => once(socket, 'connect')));
     await Promise.all(sockets.map(async (socket, index) => {
       const response = next(socket);
-      socket.emit('lobby:subscribe', { roomId: fixture.room.id, audience: ['host', 'screen', 'player'][index], ...(index === 2 ? { token: fixture.identities[0].token } : {}) });
+      socket.emit('lobby:subscribe', { roomId: fixture.room.id, audience: audiences[index], ...(index >= 2 ? { token: fixture.identities[index - 2].token } : {}) });
       await response;
     }));
     async function command(action: string, expected: string) {
@@ -318,7 +319,7 @@ test('live Pause/Resume reaches all audiences, subscription restores Pause, and 
     for (const [index, socket] of sockets.entries()) {
       socket.disconnect(); socket.connect(); await once(socket, 'connect');
       const restored = next(socket);
-      socket.emit('lobby:subscribe', { roomId: fixture.room.id, audience: ['host', 'screen', 'player'][index], ...(index === 2 ? { token: fixture.identities[0].token } : {}) });
+      socket.emit('lobby:subscribe', { roomId: fixture.room.id, audience: audiences[index], ...(index >= 2 ? { token: fixture.identities[index - 2].token } : {}) });
       assert.equal((await restored).room.state, 'PAUSED');
     }
     await command('resume', 'ANSWERING'); await command('pause', 'PAUSED');

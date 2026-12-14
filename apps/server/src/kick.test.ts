@@ -91,7 +91,8 @@ test('Kick after Continue excludes permanently; completed history cannot diverge
   try {
     await s.start(); s.answer(1);
     autoPauseForDisconnectedPlayer(s.db, s.room.id, s.players[0].player.id);
-    await s.api.post(`${s.root}/continue-without-player`).expect(200);
+    const target = (await s.api.get(`${s.root}/game/host`)).body.game.pauseTarget;
+    await s.api.post(`${s.root}/continue-without-player`).send(target).expect(200);
     const answerRows = s.db.prepare('SELECT * FROM player_answers').all();
     const scores = s.db.prepare('SELECT * FROM question_scores').all();
     await s.api.post(`${s.root}/players/${s.players[0].player.id}/kick`).send({ confirmed: true }).expect(200);

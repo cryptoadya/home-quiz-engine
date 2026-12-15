@@ -9,6 +9,16 @@ export function disconnectClock() {
       waiting.add(callback);
       return () => { waiting.delete(callback); };
     },
+    capture() {
+      const tasks = [...waiting];
+      return () => tasks.forEach(callback => callback());
+    },
+    expireFirst() {
+      const first = waiting.values().next().value;
+      assert.ok(first);
+      waiting.delete(first);
+      first();
+    },
     expire() {
       for (const callback of [...waiting]) {
         waiting.delete(callback);

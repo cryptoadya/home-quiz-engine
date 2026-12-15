@@ -95,6 +95,6 @@ export function PlayerAnswerContent({ question, language, seconds, onSubmit, dra
       <div className="answer-actions"><button className="submit-answer" type="submit" disabled={locked || !complete}>{ru ? 'Отправить' : 'Submit'}</button></div>
     </form>
     {submission?.submitted && <p className="state-notice submitted" role="status">{ru ? 'Ответ принят' : 'Answer submitted'}</p>}
-    {error && <p role="alert">{ru ? 'Не удалось подтвердить ответ. Попробуйте отправить снова или обновить страницу.' : 'Could not confirm your answer. Retry Submit or refresh the page.'}</p>}
+    {error && !submission?.submitted && <p role="alert">{ru ? 'Не удалось подтвердить ответ. Попробуйте отправить снова или обновить страницу.' : 'Could not confirm your answer. Retry Submit or refresh the page.'}</p>}
   </div>;
 }

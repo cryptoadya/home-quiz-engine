@@ -1,3 +1,4 @@
+import { getSubmission, isQuestionExcluded } from './answers.js';
 import { currentContent } from './snapshot.js';
 import { registerScreenCheck } from './screen-check.js';
 import { completeMedia } from './media-playback.js';
@@ -20,9 +21,14 @@ function scheduleDisconnect(callback: () => void, delay: number) {
 }
 
 export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect) {
-  const pending = new Map<string, () => void>();
+  const pending = new Map<string, { questionId: string; cancel: () => void }>();
   const presence = new Map<string, Set<string>>();
   const isPlayerPresent = (roomId: string, playerId: string) => (presence.get(`${roomId}:${playerId}`)?.size ?? 0) > 0;
+  // The Host and Wait action always see actual connectivity. Only the search
+  // for the next missing responder skips players still within their grace.
+  isPlayerPresent.inGrace = (roomId: string, playerId: string, questionId: string) =>
+    pending.get(`${roomId}:${playerId}`)?.questionId === questionId;
+
   function broadcastPresence(roomId: string) {
     const state = getSurfaceState(db, roomId, 'host', Date.now(), isPlayerPresent);
     if (state) {
@@ -53,24 +59,33 @@ export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect
   const app = createApp(db, (roomId, submittingPlayerId) => {
     deadlines.sync(roomId);
     broadcast(roomId, submittingPlayerId);
-  }, isPlayerPresent);
+  }, isPlayerPresent, roomId => {
+    const questionId = activeQuestion(roomId);
+    if (!questionId) return;
+    for (const player of listPlayers(db, roomId)) {
+      if (!isPlayerPresent(roomId, player.id)) deferPause(roomId, player.id, questionId);
+    }
+  });
   const server = createServer(app);
   const io = new Server(server);
   registerScreenCheck(io, db);
   function activeQuestion(roomId: string) {
     const active = db.prepare(`SELECT 1 FROM game_sessions WHERE id = ? AND closed_at IS NULL
-      AND (state = 'ANSWERING' OR (state = 'QUESTION' AND pre_timer_media_id IS NOT NULL))`).get(roomId);
+      AND (state = 'ANSWERING' OR (state = 'QUESTION' AND pre_timer_media_id IS NOT NULL)
+        OR (state = 'PAUSED' AND pause_reason = 'player_disconnect'))`).get(roomId);
     if (!active) return;
     const { round, questionIndex } = currentContent(db, roomId);
     return round.questions[questionIndex!].id;
   }
 
-  // The grace period belongs to one observed loss, never to an empty registry at startup.
-  function deferPause(roomId: string, playerId: string, key: string) {
-    const questionId = activeQuestion(roomId);
-    if (!questionId) return;
+  // A new question gets its own grace even if the previous loss was very recent.
+  function deferPause(roomId: string, playerId: string, questionId = activeQuestion(roomId)) {
+    if (!questionId || isQuestionExcluded(db, roomId, questionId, playerId)
+      || getSubmission(db, roomId, questionId, playerId).submitted) return;
+    const key = `${roomId}:${playerId}`;
+    pending.get(key)?.cancel();
     const cancel = schedule(() => {
-      if (pending.get(key) !== cancel) return;
+      if (pending.get(key)?.cancel !== cancel) return;
       pending.delete(key);
       if (isPlayerPresent(roomId, playerId) || activeQuestion(roomId) !== questionId) return;
       if (autoPauseForDisconnectedPlayer(db, roomId, playerId)) {
@@ -78,7 +93,7 @@ export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect
         broadcast(roomId);
       }
     }, 3000);
-    pending.set(key, cancel);
+    pending.set(key, { questionId, cancel });
   }
 
   io.on('connection', socket => {
@@ -101,13 +116,13 @@ export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect
         sockets.delete(socket.id);
         if (sockets.size === 0) {
           presence.delete(key);
-          deferPause(previous.roomId, previous.playerId, key);
+          deferPause(previous.roomId, previous.playerId);
           broadcastPresence(previous.roomId);
         }
       }
       if (next) {
         const key = `${next.roomId}:${next.playerId}`;
-        pending.get(key)?.();
+        pending.get(key)?.cancel();
         pending.delete(key);
         const sockets = presence.get(key) ?? new Set<string>();
         const wasAbsent = sockets.size === 0;
@@ -153,7 +168,7 @@ export function createQuizServer(db: DatabaseSync, schedule = scheduleDisconnect
   deadlines.recover();
   server.on('close', () => {
     deadlines.stop();
-    for (const cancel of pending.values()) cancel();
+    for (const { cancel } of pending.values()) cancel();
     pending.clear();
   });
   return { app, server, io, deadlines };

@@ -14,3 +14,17 @@ export async function request<T = void>(path: string, options?: RequestInit): Pr
   try { return await response.json() as T; }
   catch { throw new RequestError('Сервер вернул некорректный ответ. Повторите действие.', response.status); }
 }
+
+// Bound the entire read, including the response body. Ignore late results even
+// if the transport does not immediately honor cancellation.
+export async function withDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise<T>, controller = new AbortController()): Promise<T> {
+  const { signal } = controller;
+  const timer = setTimeout(() => controller.abort(), ms);
+  let onAbort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new RequestError('Нет ответа от сервера. Проверьте соединение и текущее состояние игры.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try { return await Promise.race([cancelled, run(signal)]); }
+  finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort); }
+}

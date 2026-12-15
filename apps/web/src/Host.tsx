@@ -1,11 +1,11 @@
-import { request as api, RequestError } from './request';
+import { request as api, RequestError, withDeadline } from './request';
 import { hostError, hostHint, hostPhases } from './host-messages';
 import { ThemeSurface } from './themes/ThemeSurface';
 import { Countdown } from './Countdown';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
-import { useLobby, type NavigationAction } from './lobby';
+import { useLobby, type NavigationAction, type Room } from './lobby';
 import { RoundIntroContent, QuestionContent, BoundaryContent } from './GameContent';
 
 export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
@@ -15,6 +15,11 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
   const room = state?.room;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  async function command(path: string, options: RequestInit) {
+    const confirmed = await withDeadline(4000, signal => api<Room>(path, { ...options, signal }));
+    await refresh(confirmed);
+  }
 
   async function start(action: 'start' | 'start-round' | 'start-question' | NavigationAction | 'pause' | 'resume' | 'wait-for-player' | 'continue-without-player' = 'start') {
     if (action === 'start' && !window.confirm('Начать игру? Состав игроков и содержание викторины будут зафиксированы.')) return;
@@ -27,11 +32,10 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
     setBusy(true);
     setError('');
     try {
-      await api(`/api/rooms/${roomId}/${action}`, {
+      await command(`/api/rooms/${roomId}/${action}`, {
         method: 'POST',
         ...(target ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target) } : {}),
       });
-      await refresh();
     } catch (cause) {
       setError(hostError(cause));
       if (target && cause instanceof RequestError && cause.status === 409) {
@@ -45,10 +49,9 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
     if (!state?.game || !('questionId' in state.game)) return;
     setBusy(true); setError('');
     try {
-      await api(`/api/rooms/${roomId}/media/${mediaId}/${action}`, {
+      await command(`/api/rooms/${roomId}/media/${mediaId}/${action}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ questionId: state.game.questionId }),
       });
-      await refresh();
     } catch (cause) { setError(hostError(cause)); }
     finally { setBusy(false); }
   }
@@ -57,10 +60,9 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
     if (!window.confirm(`Удалить игрока ${player.name}? Он исчезнет из состава и таблицы результатов и не сможет подключиться снова под этой личностью.`)) return;
     setBusy(true); setError('');
     try {
-      await api(`/api/rooms/${roomId}/players/${player.id}/kick`, {
+      await command(`/api/rooms/${roomId}/players/${player.id}/kick`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
       });
-      await refresh();
     } catch (cause) { setError(hostError(cause)); }
     finally { setBusy(false); }
   }
@@ -71,8 +73,7 @@ export function Host({ roomId: resolvedId }: { roomId?: string } = {}) {
     setBusy(true);
     setError('');
     try {
-      await api(`/api/rooms/${roomId}/close`, { method: 'POST' });
-      await refresh();
+      await command(`/api/rooms/${roomId}/close`, { method: 'POST' });
     } catch (cause) { setError(hostError(cause)); }
     finally { setBusy(false); }
   }

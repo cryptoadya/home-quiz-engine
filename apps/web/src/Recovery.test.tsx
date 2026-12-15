@@ -387,3 +387,68 @@ test('visible but unresponsive Player connection is replaced unless a fresh stat
     else Reflect.deleteProperty(document, 'hidden');
   }
 });
+
+test('Host unlocks on socket confirmation even when the follow-up GET stalls', async () => {
+  const live = socket();
+  let reads = 0;
+  globalThis.fetch = async (_, init) => {
+    if (init?.method === 'POST') return Response.json({ ...room, state: 'PAUSED' });
+    if (++reads === 1) return Response.json({ room });
+    return new Promise(() => {});
+  };
+  const view = show('/host/room');
+  const pause = await view.findByRole('button', { name: 'Пауза' });
+  await act(async () => { fireEvent.click(pause); });
+  await act(async () => { live.emit('lobby:state', { room: { ...room, state: 'PAUSED' }, game: { state: 'PAUSED', reason: 'manual', pausedFromState: 'ANSWERING', remainingMs: 12000 } }); });
+  assert.equal((view.getByRole('button', { name: 'Продолжить' }) as HTMLButtonElement).disabled, false);
+  assert.equal(view.queryByRole('alert'), null);
+});
+
+test('Player automatically retries a hung question read and ignores its late result', async () => {
+  const live = socket(); save();
+  globalThis.fetch = async () => Response.json({ ...identity, room: { ...room, state: 'QUESTION' }, game: null });
+  const view = show('/play/ABCDE');
+  await view.findByText('Alice');
+  let finish!: (response: Response) => void;
+  let reads = 0;
+  globalThis.fetch = async () => ++reads === 1 ? new Promise(resolve => { finish = resolve; }) : Response.json(identity);
+  await act(async () => { live.emit('lobby:state', { room }); });
+  await waitFor(() => assert.equal(reads, 2), { timeout: 3000 });
+  await view.findByText('Answer submitted');
+  await act(async () => { finish(Response.json({ ...identity, game: null })); });
+  assert.ok(view.getByText('Answer submitted'));
+});
+
+test('an accepted submission suppresses the warning after a lost HTTP acknowledgment', async () => {
+  const live = socket(); save();
+  globalThis.fetch = async () => Response.json({ ...identity, game: { ...question, submission: { submitted: false } } });
+  const view = show('/play/ABCDE');
+  fireEvent.click(await view.findByLabelText('Apple'));
+  globalThis.fetch = async () => { throw new Error('Lost acknowledgment'); };
+  await act(async () => { fireEvent.click(view.getByText('Submit')); });
+  assert.ok(view.getByRole('alert'));
+  globalThis.fetch = async () => Response.json(identity);
+  await act(async () => { live.emit('lobby:state', { room }); });
+  assert.ok(view.getByText('Answer submitted'));
+  assert.equal(Boolean(view.queryByRole('alert')), false);
+  assert.equal((view.getByText('Submit') as HTMLButtonElement).disabled, true);
+});
+
+test('an older socket state cannot suppress the Host refresh after a second HTTP-only command', async () => {
+  const live = socket();
+  const paused = { room: { ...room, state: 'PAUSED' }, game: { state: 'PAUSED', reason: 'manual', pausedFromState: 'ANSWERING', remainingMs: 12000 } };
+  let isPaused = false;
+  globalThis.fetch = async (path, init) => {
+    if (init?.method === 'POST') {
+      isPaused = String(path).endsWith('/pause');
+      return Response.json(isPaused ? paused.room : room);
+    }
+    return Response.json(isPaused ? paused : { room });
+  };
+  const view = show('/host/room');
+  await view.findByRole('button', { name: 'Пауза' });
+  await act(async () => { live.emit('lobby:state', { room }); live.emit('disconnect'); });
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Пауза' })); });
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Продолжить' })); });
+  assert.equal(Boolean(view.queryByRole('button', { name: 'Пауза' })), true);
+});

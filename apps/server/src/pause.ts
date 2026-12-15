@@ -68,7 +68,7 @@ function missingResponder(db: DatabaseSync, roomId: string, questionId: string, 
   return listPlayers(db, roomId).find(player =>
     !isQuestionExcluded(db, roomId, questionId, player.id)
     && !getSubmission(db, roomId, questionId, player.id).submitted
-    && !presence(roomId, player.id));
+    && !presence(roomId, player.id) && !presence.inGrace?.(roomId, player.id, questionId));
 }
 
 function targetDisconnectedPlayer(db: DatabaseSync, roomId: string, playerId: string) {
@@ -115,7 +115,10 @@ export function resumeGame(db: DatabaseSync, roomId: string, clock: () => number
   } finally { if (!committed) db.exec('ROLLBACK'); }
 }
 
-export type PlayerPresenceChecker = (roomId: string, playerId: string) => boolean;
+export type PlayerPresenceChecker = {
+  (roomId: string, playerId: string): boolean;
+  inGrace?: (roomId: string, playerId: string, questionId: string) => boolean;
+};
 export const absentPlayerPresence: PlayerPresenceChecker = () => false;
 
 export function waitForPlayer(db: DatabaseSync, roomId: string, presence: PlayerPresenceChecker = absentPlayerPresence, clock: () => number = Date.now): Result {

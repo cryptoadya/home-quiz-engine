@@ -177,6 +177,7 @@ for (const replacement of ['disconnect', 'audience', 'room', 'identity', 'invali
     const host = await open('host'); const screen = await open('screen');
     const a = await open('player', f.identities[0].token);
     const a2 = await open('player', f.identities[0].token);
+    await open('player', f.identities[2].token);
     const b = await open('player', f.identities[1].token);
     await api.post(`${f.root}/start`).expect(200); await api.post(`${f.root}/start-round`).expect(200); await api.post(`${f.root}/start-question`).expect(200);
     // Transport disconnects for non-Player surfaces have no gameplay effect.
@@ -535,6 +536,7 @@ for (const preTimer of [false, true]) for (const scenario of ['continue', 'wait'
         // Disconnect the remaining roster in reverse order; decisions must use roster order.
         for (const identity of ordered.filter(p => p.player.id !== f.identities[0].player.id).reverse()) await disconnect(tabs[f.identities.indexOf(identity)]);
       } else if (scenario !== 'removed') await disconnect(tabs[1]);
+      grace.expire();
       assert.deepEqual(row(db, f.room.id), frozen);
       if (scenario === 'wait') {
         await api.post(`${f.root}/wait-for-player`).expect(409);
@@ -639,10 +641,11 @@ test('real three-second grace cancels on authenticated return and pauses only af
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const player = connect(url, { transports: ['websocket'], autoConnect: false });
   const screen = connect(url, { transports: ['websocket'], autoConnect: false });
-  async function subscribe(socket: Socket, audience: string) {
+  const peers = f.identities.slice(1).map(() => connect(url, { transports: ['websocket'], autoConnect: false, forceNew: true }));
+  async function subscribe(socket: Socket, audience: string, index = 0) {
     socket.connect(); await once(socket, 'connect');
     const fresh = event(socket);
-    socket.emit('lobby:subscribe', { roomId: f.room.id, audience, token: f.identities[0].token });
+    socket.emit('lobby:subscribe', { roomId: f.room.id, audience, token: f.identities[index].token });
     return fresh;
   }
   async function drop() {
@@ -650,6 +653,7 @@ test('real three-second grace cancels on authenticated return and pauses only af
     player.disconnect(); await done;
   }
   try {
+    await Promise.all(peers.map((peer, i) => subscribe(peer, 'player', i + 1)));
     for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
     await subscribe(player, 'player'); await subscribe(screen, 'screen');
     const before = row(db, f.room.id);
@@ -665,7 +669,7 @@ test('real three-second grace cancels on authenticated return and pauses only af
     assert.equal((await paused)[0].room.state, 'PAUSED');
     assert.ok(performance.now() - start >= 2990);
     assert.equal((await subscribe(player, 'player')).room.state, 'PAUSED');
-  } finally { player.disconnect(); screen.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
+  } finally { peers.forEach(peer => peer.disconnect()); player.disconnect(); screen.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
 });
 
 test('answer progress refreshes only the submitting player tabs until Reveal', async () => {
@@ -694,4 +698,45 @@ test('answer progress refreshes only the submitting player tabs until Reveal', a
     }
     assert.deepEqual(phases, [['ANSWERING', 'ANSWER_REVEAL'], ['ANSWERING', 'ANSWER_REVEAL'], ['ANSWERING', 'ANSWER_REVEAL'], ['ANSWER_REVEAL']]);
   } finally { tabs.forEach(tab => tab.disconnect()); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
+});
+
+for (const preTimer of [false, true]) test(`absent at start and overlapping losses get independent grace, preTimer=${preTimer}`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quiz-overlap-'));
+  const db = initializeDatabase(join(dir, 'quiz.sqlite'));
+  const f = await fixture(db, preTimer);
+  const grace = disconnectClock();
+  const { server, io } = createQuizServer(db, grace.schedule);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const api = request(server);
+  const sockets: Socket[] = [];
+  async function open(i: number) {
+    const socket = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { transports: ['websocket'], forceNew: true });
+    sockets.push(socket); await once(socket, 'connect');
+    const fresh = event(socket);
+    socket.emit('lobby:subscribe', { roomId: f.room.id, audience: 'player', token: f.identities[i].token });
+    await fresh; return socket;
+  }
+  async function drop(socket: Socket) {
+    const lost = once(io.sockets.sockets.get(socket.id!)!, 'disconnect');
+    socket.disconnect(); await lost;
+  }
+  try {
+    const bob = await open(1), carol = await open(2);
+    for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
+    const active = preTimer ? 'QUESTION' : 'ANSWERING';
+    assert.equal(row(db, f.room.id).state, active);
+    await drop(bob);
+    grace.expireFirst();
+    assert.equal(row(db, f.room.id).paused_player_id, f.identities[0].player.id);
+    await open(0);
+    await api.post(`${f.root}/wait-for-player`).send(pauseTarget(db, f.room.id)).expect(200);
+    assert.equal(row(db, f.room.id).state, active);
+    grace.expire();
+    assert.equal(row(db, f.room.id).paused_player_id, f.identities[1].player.id);
+    await drop(carol);
+    await api.post(`${f.root}/continue-without-player`).send(pauseTarget(db, f.room.id)).expect(200);
+    assert.equal(row(db, f.room.id).state, active);
+    await open(2); grace.expire();
+    assert.equal(row(db, f.room.id).state, active);
+  } finally { sockets.forEach(s => s.disconnect()); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

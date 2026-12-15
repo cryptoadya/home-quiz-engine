@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { request, withDeadline } from './request';
 import { io } from 'socket.io-client';
 
 export type Tiebreak = { initialIds: string[]; contenderIds: string[]; questionPlayerIds: string[]; completed: boolean };
@@ -77,14 +78,30 @@ export function useLobby(roomId: string | undefined, audience: Audience, token?:
     if (!pendingMediaCompletions.has(completionKey(completion))) pendingMediaCompletions.set(completionKey(completion), completion);
     sendPending();
   }, [roomId, audience, sendPending]);
-  const refresh = useCallback(async () => {
+  const pendingRefresh = useRef<AbortController | null>(null);
+  const lastSnapshot = useRef<LobbyState | null>(null);
+  const refresh = useCallback(async (confirmed?: Room) => {
+    // The Socket.IO update can arrive before the POST response or during the GET.
+    const latest = lastSnapshot.current;
+    if (confirmed && latest && latest !== state && latest.room.id === confirmed.id
+      && latest.room.state === confirmed.state && latest.room.closedAt === confirmed.closedAt) return;
     const expected = ++revision.current;
-    const response = await fetch(`/api/rooms/${encodeURIComponent(roomId!)}/game/${audience}`, { cache: 'no-store' });
-    const body = await response.json();
-    if (expected !== revision.current) return;
-    if (!response.ok) throw new Error(body.error || 'Could not load room.');
-    setState(body);
-  }, [roomId, audience]);
+    pendingRefresh.current?.abort();
+    const controller = new AbortController();
+    pendingRefresh.current = controller;
+    try {
+      const body = await withDeadline(2000, signal => request<LobbyState>(
+        `/api/rooms/${encodeURIComponent(roomId!)}/game/${audience}`, { cache: 'no-store', signal }), controller);
+      if (expected === revision.current) {
+        lastSnapshot.current = null;
+        setState(body);
+      }
+    } catch (cause) {
+      if (expected === revision.current) throw cause;
+    } finally {
+      if (pendingRefresh.current === controller) pendingRefresh.current = null;
+    }
+  }, [roomId, audience, state]);
   useEffect(() => {
     setState(null); setError(''); setConnected(false); setRemoved(false);
     subscribed.current = false;
@@ -148,6 +165,8 @@ export function useLobby(roomId: string | undefined, audience: Audience, token?:
       }
       revision.current++;
       receivedSnapshot = true;
+      lastSnapshot.current = snapshot;
+      pendingRefresh.current?.abort();
       setState(snapshot); setError(''); setConnected(true);
     });
     socket.on('player:removed', (body: { roomId: string }) => {
@@ -162,6 +181,7 @@ export function useLobby(roomId: string | undefined, audience: Audience, token?:
     socket.connect();
     return () => {
       revision.current++; active = false; subscribed.current = false;
+      pendingRefresh.current?.abort(); lastSnapshot.current = null;
       clearInFlight(); clearTimeout(recoveryTimer);
       document.removeEventListener('visibilitychange', restoreVisible);
       window.removeEventListener('online', restoreVisible);

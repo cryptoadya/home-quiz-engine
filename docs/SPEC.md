@@ -78,7 +78,7 @@ For every type:
 - Submit is disabled until a structurally valid answer is formed.
 - Once server accepts Submit, answer is immutable.
 - If time expires before accepted Submit, score = 0 and status = no answer.
-- Server acknowledgement determines whether a Submit made immediately before disconnect counts.
+- Server acknowledgement determines whether a Submit made immediately before disconnect counts. If the HTTP acknowledgement is lost, a subsequent authenticated snapshot showing the accepted answer locks the controls and clears any submission error. Never automatically resubmit an answer.
 
 ## Question content and explanation
 
@@ -142,9 +142,15 @@ Refresh/temporary Wi-Fi loss/browser reopen should restore the player via sessio
 
 Hiding a tab alone does not pause play. When the server detects the loss of a participating player's last authenticated connection **before accepted Submit** during an active question (including required pre-timer media), allow 3 seconds to reconnect. The Host sees the connection loss immediately. Media and the server timer keep running during this interval. A return authenticated for the same player and room cancels the pending pause automatically, without Host action or extra time.
 
+At Start Question, check the current roster for absent participants. Give each missing responder a fresh 3-second interval, even if they submitted on the previous question or disconnected between questions. This starts with required pre-timer media when present and does not restart when answering opens. Excluded players, removed players and tie-break spectators do not block play.
+
+Grace periods are independent and run in wall-clock time, including during another player's disconnect pause. When Host resolves that pause, only another missing responder whose grace has expired can keep the game paused. A player still within grace stays offline on the roster and keeps their original deadline for reconnecting. If they return in time, no further Host action is needed. A return after an actual pause still requires Host action.
+
 On returning to a visible tab or regaining network access, immediately refresh the authenticated subscription or retry a disconnected transport. A stale connection that fails to return fresh state must be retried. During answering, each accepted Submit updates Host and Screen progress and the submitter's tabs without forcing other players to reload their question. Reveal still reaches everyone.
 
-If the player remains disconnected after 3 seconds, recheck eligibility for that same question. An accepted answer, exclusion, removal, deadline, Reveal, question change or closure takes precedence. Manual pauses stay under Host control. When resuming an existing pause, check for missing responders before restarting play. If the question is still active and the player still needs to answer:
+Player limits each authenticated state read to 1.5 seconds, retries once after 150 ms for a timeout, network failure or server error, and offers manual retry if recovery fails. Ignore late responses superseded by a new question, phase, identity or request. Host limits command requests to 4 seconds and follow-up state reads to 2 seconds. A fresh socket snapshot supersedes a pending follow-up read and releases the controls. Never replay a Host command automatically.
+
+If the player remains disconnected after 3 seconds, recheck eligibility for that same question. An accepted answer, exclusion, removal, deadline, Reveal, question change or closure takes precedence. Manual pauses stay under Host control. When resuming an existing pause, check for missing responders outside their grace periods before restarting play. If the question is still active and the player still needs to answer:
 - auto-pause timer and active media;
 - Host is notified;
 - Screen shows `Пауза / Paused` over current screen;

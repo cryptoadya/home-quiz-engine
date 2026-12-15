@@ -1,3 +1,4 @@
+import { withDeadline } from './request';
 import { ThemeSurface } from './themes/ThemeSurface';
 import { ThemeDecoration } from './themes/ThemeDecoration';
 import { PlayerRevealContent } from './PlayerReveal';
@@ -7,6 +8,25 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 type Identity = { player: { id: string; name: string; language: 'ru' | 'en'; joinedAt: string }; room: Room; active: boolean; game?: PlayerQuestion | PlayerReveal | null };
+// Reconnect is a read. Retry it once on a transient failure, never replay a Submit.
+async function readIdentity(roomId: string, token: string, current: () => boolean) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await withDeadline(1500, async signal => {
+        const response = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/reconnect`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }), signal,
+        });
+        return { response, body: await response.json() };
+      });
+      if (result.response.status < 500 || attempt > 0) return result;
+    } catch (cause) {
+      if (attempt > 0) throw cause;
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (!current()) return;
+  }
+}
+
 const storageKey = (code: string) => `quiz-player:${code}`;
 type SavedDraft = { owner: string; questionId: string; value: PlayerDraft };
 function restoreDraft(code: string): SavedDraft | null {
@@ -70,11 +90,10 @@ function PlayerRoom({ code }: { code: string }) {
         if (!saved) forget();
       }
       if (saved) {
-        const response = await fetch(`/api/rooms/${encodeURIComponent(saved.roomId)}/reconnect`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: saved.token }),
-        });
-        const body = await response.json();
-        if (!active || revision !== identityRevision.current) return;
+        const current = () => active && revision === identityRevision.current;
+        const result = await readIdentity(saved.roomId, saved.token, current);
+        if (!result || !current()) return;
+        const { response, body } = result;
         if (response.ok && body.active && body.room.closedAt === null) {
           setToken(saved.token); setIdentity(body); return;
         }
@@ -109,11 +128,10 @@ function PlayerRoom({ code }: { code: string }) {
     }
     if (!live || live.room.closedAt || !token) return;
     let active = true;
-    void fetch(`/api/rooms/${encodeURIComponent(live.room.id)}/reconnect`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
-    }).then(async response => {
-      const body = await response.json();
-      if (!active || revision !== identityRevision.current) return;
+    const current = () => active && revision === identityRevision.current;
+    void readIdentity(live.room.id, token, current).then(result => {
+      if (!result || !current()) return;
+      const { response, body } = result;
       if (!response.ok) throw new Error(body.error || 'Could not load question.');
       setIdentity(body); setError('');
     }).catch((cause: Error) => { if (active && revision === identityRevision.current) setError(cause.message); });

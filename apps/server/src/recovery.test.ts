@@ -91,6 +91,8 @@ test('fresh Host/Screen subscriptions and Player identity restore every major ga
     await api.post(`${f.root}/answers`).send({ token: f.identities[player].token, questionId: q.question.id, optionId: q.options[0].id }).expect(200);
   }
   try {
+    const firstAlice = (await open('player', f.identities[0].token)).socket;
+    let bob = (await open('player', f.identities[1].token)).socket;
     await restore('LOBBY');
     await api.post(`${f.root}/start`).expect(200); await restore('ROUND_INTRO');
     await api.post(`${f.root}/start-round`).expect(200); await restore('QUESTION');
@@ -102,11 +104,10 @@ test('fresh Host/Screen subscriptions and Player identity restore every major ga
     assert.equal(accepted.timer.deadlineAt, deadline);
     assert.equal(accepted.correctOptionId, undefined);
     const aliceReload = (await open('player', f.identities[0].token)).socket;
-    await disconnect(aliceReload);
+    await disconnect(aliceReload); await disconnect(firstAlice);
     assert.equal(db.prepare('SELECT state FROM game_sessions').get()!.state, 'ANSWERING');
     await api.post(`${f.root}/pause`).expect(200); await restore('PAUSED');
     await api.post(`${f.root}/resume`).expect(200);
-    let bob = (await open('player', f.identities[1].token)).socket;
     await disconnect(bob); await restore('PAUSED');
     let host = (await api.get(`${f.root}/game/host`)).body;
     assert.equal(host.game.disconnectedPlayer.present, false);
@@ -195,6 +196,7 @@ test('grace expiry respects an answer accepted offline and cannot pause a later 
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const api = request(server);
   const player = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { transports: ['websocket'], autoConnect: false });
+  const bob = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { transports: ['websocket'], forceNew: true });
   const token = f.identities[0].token;
   async function loseSocket() {
     player.connect(); await once(player, 'connect');
@@ -204,9 +206,13 @@ test('grace expiry respects an answer accepted offline and cannot pause a later 
     player.disconnect(); await lost;
   }
   try {
+    await once(bob, 'connect');
+    const fresh = once(bob, 'lobby:state');
+    bob.emit('lobby:subscribe', { roomId: f.room.id, audience: 'player', token: f.identities[1].token }); await fresh;
     for (const action of ['start', 'start-round', 'start-question']) await api.post(`${f.root}/${action}`).expect(200);
     const q = f.questions[0];
     await loseSocket();
+    const stale = grace.capture();
     await api.post(`${f.root}/answers`).send({ token, questionId: q.question.id, optionId: q.options[0].id }).expect(200);
     grace.expire();
     assert.equal((await api.get(f.root)).body.state, 'ANSWERING');
@@ -214,7 +220,9 @@ test('grace expiry respects an answer accepted offline and cannot pause a later 
     await api.post(`${f.root}/answers`).send({ token: f.identities[1].token, questionId: q.question.id, optionId: q.options[0].id }).expect(200);
     await api.post(`${f.root}/next`).expect(200);
     await api.post(`${f.root}/start-question`).expect(200);
-    grace.expire();
+    stale();
     assert.equal((await api.get(f.root)).body.state, 'ANSWERING');
-  } finally { player.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
+    grace.expire();
+    assert.equal((await api.get(f.root)).body.state, 'PAUSED');
+  } finally { bob.disconnect(); player.disconnect(); await new Promise<void>(resolve => io.close(() => resolve())); db.close(); }
 });

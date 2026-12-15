@@ -17,7 +17,7 @@ import { joinPlayer, reconnectPlayer, listPlayers } from './players.js';
 import { createRoom, getRoom, getRoomByCode, closeRoom, startRoom } from './rooms.js';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import { createQuiz, deleteQuiz, duplicateQuiz, getQuiz, listQuizzes, updateQuiz, validateQuizChanges } from './quizzes.js';
+import { createQuiz, deleteQuiz, duplicateQuiz, getQuiz, listQuizzes, resetAnswerTimes, updateQuiz, validateQuizChanges } from './quizzes.js';
 import { createRound, deleteRound, listRounds, reorderRounds, updateRound, validateRoundChanges } from './rounds.js';
 import { createQuestion, deleteQuestion, getQuestion, listQuestions, reorderQuestions, updateQuestion, validateQuestionChanges,
   createOption, deleteOption, getOption, listOptions, reorderOptions, selectCorrectOption, updateOption, validateOptionChanges } from './questions.js';
@@ -272,6 +272,11 @@ export function createApp(db: DatabaseSync, lobbyChanged: (roomId: string, submi
       return response.status(400).json({ error: 'Create quiz does not accept settings.' });
     }
     response.status(201).json(createQuiz(db));
+  });
+  app.post('/api/quizzes/:id/reset-answer-times', (request, response) => {
+    if (request.body?.confirmed !== true) return response.status(400).json({ error: 'Confirm resetting all custom answer times.' });
+    if (!resetAnswerTimes(db, request.params.id)) return response.status(404).json({ error: 'Quiz not found.' });
+    return response.status(204).end();
   });
   app.post('/api/quizzes/:id/duplicate', (request, response) => {
     const copy = duplicateQuiz(db, request.params.id);

@@ -176,3 +176,27 @@ test('quiz edits publish fresh Lobby metadata but do not republish frozen games'
     assert.equal((await api.get('/api/rooms/editing-lobby')).body.quizTitle, 'Updated party');
   } finally { db.close(); }
 });
+
+test('reset custom times requires confirmation and only changes the selected quiz, including reserve rounds', async () => {
+  const db = initializeDatabase(':memory:');
+  const app = request(createApp(db));
+  try {
+    const quiz = (await app.post('/api/quizzes')).body;
+    const other = (await app.post('/api/quizzes')).body;
+    const root = `/api/quizzes/${quiz.id}`;
+    const regular = createRound(db, quiz.id), reserve = createRound(db, quiz.id);
+    db.prepare('UPDATE rounds SET is_tiebreak = 1 WHERE id = ?').run(reserve.id);
+    const questions = [regular, regular, reserve, createRound(db, other.id)].map(r => createQuestion(db, r.id));
+    const times = () => questions.map(q => db.prepare('SELECT answer_time_seconds AS seconds FROM questions WHERE id = ?').get(q.id)!.seconds);
+    [null, 30, 65, 12].forEach((value, i) => db.prepare('UPDATE questions SET answer_time_seconds = ? WHERE id = ?').run(value, questions[i].id));
+    const reset = root + '/reset-answer-times';
+    await app.post(reset).send({ confirmed: false }).expect(400);
+    await app.post('/api/quizzes/missing/reset-answer-times').send({ confirmed: true }).expect(404);
+    assert.deepEqual(times(), [null, 30, 65, 12]);
+    assert.equal((await app.get(root + '/validation')).body.customTimeCount, 2);
+    await app.post(reset).send({ confirmed: true }).expect(204);
+    assert.deepEqual(times(), [null, null, null, 12]);
+    assert.equal((await app.get(root + '/validation')).body.customTimeCount, 0);
+    assert.equal((await app.get(root)).body.defaultAnswerTimeSeconds, 30);
+  } finally { db.close(); }
+});

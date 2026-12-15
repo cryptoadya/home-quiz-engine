@@ -31,14 +31,17 @@ type OptionFields = Pick<Option, 'textRu' | 'textEn' | 'isCorrect'>;
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 type QuestionsProps = {
+  timeResetRevision?: number;
   quiz?: Quiz; round?: Round; previewRequest?: number; roundNumber?: number; quizId: string; roundId: string; onPersistedChange?: () => void;
   onMediaChange?: () => void; mediaRevision?: number; targetQuestion?: AuthoringTarget | null; navigationTarget?: HTMLElement | null;
   previewOpen?: boolean; onPreviewOpenChange?: (open: boolean) => void; problems?: ValidationProblem[];
 };
 
-export function Questions({ quizId, roundId, onPersistedChange, quiz, round, previewRequest = 0, roundNumber = 1, mediaRevision = 0, targetQuestion,
+export function Questions({ timeResetRevision = 0, quizId, roundId, onPersistedChange, quiz, round, previewRequest = 0, roundNumber = 1, mediaRevision = 0, targetQuestion,
   navigationTarget, onMediaChange, previewOpen: sharedPreviewOpen, onPreviewOpenChange, problems = [] }: QuestionsProps) {
   const base = `/api/quizzes/${quizId}/rounds/${roundId}/questions`;
+  const defaultSeconds = quiz?.defaultAnswerTimeSeconds ?? 30;
+  const validDefault = Number.isInteger(defaultSeconds) && defaultSeconds >= 1 && defaultSeconds <= 3600;
   const [questions, setQuestions] = useState<Question[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [localPreviewOpen, setLocalPreviewOpen] = useState(false);
@@ -72,13 +75,18 @@ export function Questions({ quizId, roundId, onPersistedChange, quiz, round, pre
   const visiblePairs = selected ? pairs.filter(item => item.questionId === selected.id) : [];
 
   useEffect(() => {
+    // Keep the selected question and answer editor mounted after a confirmed quiz-wide reset.
+    if (!loading) {
+      setQuestions(items => items.map(item => ({ ...item, answerTimeSeconds: null })));
+      return;
+    }
     let active = true;
     api<Question[]>(base).then((items) => {
       if (active) { setQuestions(items); setSelectedId(items[0]?.id ?? null); }
     }).catch((cause: Error) => { if (active) setError(cause.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [base]);
+  }, [base, timeResetRevision]);
 
   useEffect(() => resetAnswerData(selected), [base, selectedId]);
   useEffect(() => {
@@ -209,9 +217,14 @@ export function Questions({ quizId, roundId, onPersistedChange, quiz, round, pre
         setQuestions(items => [...items, question]); setSelectedId(question.id);
       })}>Add question</button></div>
       {questions.length === 0 ? <p>No questions yet.</p> : <ol className="round-list">{questions.map((question, index) => <li key={question.id}>
-        <button aria-current={selectedId === question.id ? 'true' : undefined} className={selectedId === question.id ? 'selected-round' : 'subtle'} disabled={busy}
+        <button aria-label={`${index + 1}. ${question.textEn || question.textRu || 'Untitled question'}`} aria-describedby={`time-${question.id}`}
+          aria-current={selectedId === question.id ? 'true' : undefined} className={selectedId === question.id ? 'selected-round' : 'subtle'} disabled={busy}
           onClick={() => void selectQuestion(question.id)}>
           <span className="navigator-title">{index + 1}. {question.textEn || question.textRu || 'Untitled question'}</span>
+          <span id={`time-${question.id}`} className="question-time" data-custom={question.answerTimeSeconds !== null || undefined}>
+            {question.answerTimeSeconds === null ? (validDefault ? `${defaultSeconds} s · Default` : 'Check default time')
+              : Number.isInteger(question.answerTimeSeconds) && question.answerTimeSeconds > 0 && question.answerTimeSeconds <= 3600 ? `${question.answerTimeSeconds} s · Custom` : 'Check custom time'}
+          </span>
         </button>
         {problems.some(problem => problem.questionId === question.id) && <span className="navigator-problem" aria-label="Question has problems" title={problems.filter(problem => problem.questionId === question.id).map(problem => problem.message).join('\n')}>!</span>}
         <div className="round-order">
@@ -266,10 +279,10 @@ export function Questions({ quizId, roundId, onPersistedChange, quiz, round, pre
         {(selected.textRu.length > 1000 || selected.textEn.length > 1000 || visibleOptions.some(option => option.textRu.length > 200 || option.textEn.length > 200)) && <p role="status">Long text may be hard to read on phones or TV. Check Preview; text is not truncated.</p>}
         <AuthoringField label="Points" error={!Number.isSafeInteger(selected.points) || selected.points < 1 ? 'Use a positive whole number.' : undefined}><input type="number" min="1" step="1" value={selected.points} disabled={busy} onChange={(event) => editQuestion(selected, { ...fields, points: Number(event.target.value) })} /></AuthoringField>
         <label>Answer time<select value={selected.answerTimeSeconds === null ? 'default' : 'custom'} disabled={busy}
-          onChange={(event) => editQuestion(selected, { ...fields, answerTimeSeconds: event.target.value === 'default' ? null : 30 })}>
-          <option value="default">Use quiz default</option><option value="custom">Custom</option>
+          onChange={(event) => editQuestion(selected, { ...fields, answerTimeSeconds: event.target.value === 'default' ? null : defaultSeconds })}>
+          <option value="default">Use quiz default{validDefault ? ` (${defaultSeconds} s)` : ''}</option><option value="custom" disabled={!validDefault}>Custom</option>
         </select></label>
-        {selected.answerTimeSeconds !== null && <AuthoringField label="Custom answer time (seconds)" error={!Number.isInteger(selected.answerTimeSeconds) || selected.answerTimeSeconds < 1 || selected.answerTimeSeconds > 3600 ? 'Use 1–3600 whole seconds.' : undefined}><input type="number" min="1" max="3600" step="1" value={selected.answerTimeSeconds} disabled={busy}
+        {selected.answerTimeSeconds !== null && <AuthoringField label="Custom answer time (seconds)" error={!Number.isInteger(selected.answerTimeSeconds) || selected.answerTimeSeconds < 1 || selected.answerTimeSeconds > 3600 ? 'Use 1–3600 whole seconds.' : undefined}><input type="number" min="1" max="3600" step="1" value={selected.answerTimeSeconds || ''} disabled={busy}
           onChange={(event) => editQuestion(selected, { ...fields, answerTimeSeconds: Number(event.target.value) })} /></AuthoringField>}
         </div></details>
         {selected.type === 'matching' ? <>

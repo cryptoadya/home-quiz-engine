@@ -109,3 +109,55 @@ test('selected round edits draft questions and options, saves, reorders, and con
   await waitFor(() => assert.equal(view.getByText('Save failed', { selector: '.question-status' }).textContent, 'Save failed'), { timeout: 2000 });
   assert.ok(view.getByRole('alert').textContent?.includes('Offline'));
 });
+
+test('question times follow the quiz default unless explicitly customized, with confirmed reset after autosave', async () => {
+  const quiz = { id: 'q', title: 'Timers', themeId: 'default', defaultAnswerTimeSeconds: 55, shuffleAnswers: false };
+  const round = { id: 'r', quizId: 'q', titleRu: 'Раунд', titleEn: 'Round', descriptionRu: '', descriptionEn: '', showLeaderboardAfter: false, position: 0 };
+  const questions = ['First', 'Second'].map((textEn, i) => ({ id: 'item' + i, roundId: 'r', type: 'single_choice', textRu: 'Текст', textEn, points: 1, answerTimeSeconds: null as number | null, position: i }));
+  const original = dom.window.confirm;
+  let confirmed = false, resets = 0;
+  dom.window.confirm = () => confirmed;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/media') || path.endsWith('/options')) return Response.json([]);
+    if (path.endsWith('/rounds')) return Response.json([round]);
+    if (path.endsWith('/questions')) return Response.json(questions);
+    if (path.endsWith('/validation')) return Response.json({ ready: true, problems: [], customTimeCount: questions.filter(q => q.answerTimeSeconds !== null).length });
+    if (path.endsWith('/reset-answer-times')) {
+      assert.equal(init?.method, 'POST');
+      assert.deepEqual(JSON.parse(String(init?.body)), { confirmed: true });
+      assert.equal(questions[1].answerTimeSeconds, 17);
+      assert.equal(quiz.defaultAnswerTimeSeconds, 80);
+      resets++;
+      questions.forEach(q => q.answerTimeSeconds = null);
+      return new Response(null, { status: 204 });
+    }
+    const item = questions.find(q => path.endsWith('/' + q.id)) ?? quiz;
+    if (init?.method === 'PUT') Object.assign(item, JSON.parse(String(init.body)));
+    return Response.json(item);
+  };
+  try {
+    const view = render(createElement(MemoryRouter, { initialEntries: ['/admin/quizzes/q'] }, createElement(App)));
+    fireEvent.click(await view.findByRole('button', { name: '2. Second' }));
+    await waitFor(() => assert.equal((view.getByLabelText('Question text EN') as HTMLTextAreaElement).value, 'Second'));
+    fireEvent.change(view.getByLabelText('Answer time'), { target: { value: 'custom' } });
+    assert.equal((view.getByLabelText('Custom answer time (seconds)') as HTMLInputElement).value, '55');
+    fireEvent.change(view.getByLabelText('Custom answer time (seconds)'), { target: { value: '19' } });
+    await view.findByText('1 question uses custom time.');
+    fireEvent.change(view.getByLabelText('Default answer time (seconds)'), { target: { value: '80' } });
+    assert.ok(view.getByText('80 s · Default'));
+    assert.ok(view.getByText('19 s · Custom'));
+    const reset = view.getByText('Reset all to quiz default');
+    fireEvent.click(reset);
+    assert.equal(resets, 0);
+    assert.ok(view.getByText('19 s · Custom'));
+    confirmed = true;
+    fireEvent.change(view.getByLabelText('Custom answer time (seconds)'), { target: { value: '17' } });
+    fireEvent.click(reset);
+    await waitFor(() => assert.equal(view.getAllByText('80 s · Default').length, 2));
+    assert.equal(resets, 1);
+    assert.equal((view.getByLabelText('Answer time') as HTMLSelectElement).value, 'default');
+    assert.equal((view.getByLabelText('Question text EN') as HTMLTextAreaElement).value, 'Second');
+    await view.findByText('All questions use the quiz default.');
+  } finally { dom.window.confirm = original; }
+});

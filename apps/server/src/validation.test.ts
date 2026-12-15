@@ -41,7 +41,7 @@ test('readiness follows persisted draft edits without restricting draft CRUD', a
     await app.put(`${options}/${second}`).send({ textRu: 'Нет', textEn: 'No', isCorrect: false });
     assert.deepEqual(await codes(), ['SINGLE_CHOICE_CORRECT_COUNT']);
     await app.put(`${options}/${first}/correct`);
-    assert.deepEqual((await app.get(url)).body, { ready: true, problems: [] });
+    assert.deepEqual((await app.get(url)).body, { ready: true, problems: [], customTimeCount: 0 });
     db.prepare('UPDATE answer_options SET is_correct = 1 WHERE id = ?').run(second);
     assert.deepEqual(await codes(), ['SINGLE_CHOICE_CORRECT_COUNT']);
     db.prepare('UPDATE answer_options SET is_correct = 0, text_en = ? WHERE id = ?').run(' ', second);

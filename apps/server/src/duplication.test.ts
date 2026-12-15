@@ -74,8 +74,8 @@ test('duplicates the ordered quiz tree with independent entities and matching re
     assert.equal(copied.title, 'Party (Copy)');
     assert.notEqual(copied.id, sourceId);
     assert.deepEqual([copied.themeId, copied.defaultAnswerTimeSeconds, copied.shuffleAnswers], ['halloween', 48, true]);
-    assert.deepEqual((await app.get(`/api/quizzes/${copied.id}/validation`)).body, { ready: true, problems: [] });
-    assert.deepEqual((await app.get(`/api/quizzes/${sourceId}/validation`)).body, { ready: true, problems: [] });
+    assert.deepEqual((await app.get(`/api/quizzes/${copied.id}/validation`)).body, { ready: true, problems: [], customTimeCount: 2 });
+    assert.deepEqual((await app.get(`/api/quizzes/${sourceId}/validation`)).body, { ready: true, problems: [], customTimeCount: 2 });
     const copiedRounds = (await app.get(`/api/quizzes/${copied.id}/rounds`)).body;
     const sourceIds = new Set([sourceId, ...sourceTree.flatMap(({ round, questions, optionsByQuestion }) => [
       round.id, ...questions.map((question: { id: string }) => question.id),
@@ -117,7 +117,7 @@ test('duplicates the ordered quiz tree with independent entities and matching re
     await app.put(`/api/quizzes/${copied.id}`).send({ ...settings, title: 'Changed copy' });
     assert.equal((await app.get(`/api/quizzes/${sourceId}`)).body.title, 'Party');
     assert.equal((await app.get(`${roundBase}`)).body.length, 2);
-    assert.deepEqual((await app.get(`/api/quizzes/${sourceId}/validation`)).body, { ready: true, problems: [] });
+    assert.deepEqual((await app.get(`/api/quizzes/${sourceId}/validation`)).body, { ready: true, problems: [], customTimeCount: 2 });
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 

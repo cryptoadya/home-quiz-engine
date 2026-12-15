@@ -153,6 +153,19 @@ export function updateQuiz(db: DatabaseSync, id: string, changes: QuizChanges): 
   return result.changes ? getQuiz(db, id) : null;
 }
 
+export function resetAnswerTimes(db: DatabaseSync, id: string): boolean {
+  if (!getQuiz(db, id)) return false;
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = db.prepare(`UPDATE questions SET answer_time_seconds = NULL, updated_at = ?
+      WHERE answer_time_seconds IS NOT NULL AND round_id IN (SELECT id FROM rounds WHERE quiz_id = ?)`).run(now, id);
+    if (result.changes) db.prepare('UPDATE quizzes SET updated_at = ? WHERE id = ?').run(now, id);
+    db.exec('COMMIT');
+    return true;
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
 export function deleteQuiz(db: DatabaseSync, id: string): boolean {
   if (!getQuiz(db, id)) return false;
   removeMediaDirectory(db, id);

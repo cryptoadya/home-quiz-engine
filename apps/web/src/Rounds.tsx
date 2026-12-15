@@ -23,7 +23,7 @@ export type Round = {
 
 type RoundChanges = Pick<Round, 'titleRu' | 'titleEn' | 'descriptionRu' | 'descriptionEn' | 'showLeaderboardAfter' | 'artMediaId' | 'isTiebreak'>;
 
-export function Rounds({ quizId, targetRound, onPersistedChange, quiz, mediaRevision = 0, onMediaChange, problems = [] }: { quiz?: Quiz; quizId: string; targetRound?: AuthoringTarget | null; onPersistedChange?: () => void; mediaRevision?: number; onMediaChange?: () => void; problems?: ValidationProblem[] }) {
+export function Rounds({ timeResetRevision, quizId, targetRound, onPersistedChange, quiz, mediaRevision = 0, onMediaChange, problems = [] }: { timeResetRevision?: number; quiz?: Quiz; quizId: string; targetRound?: AuthoringTarget | null; onPersistedChange?: () => void; mediaRevision?: number; onMediaChange?: () => void; problems?: ValidationProblem[] }) {
   const base = `/api/quizzes/${quizId}/rounds`;
   const { items: artMedia, error: mediaError, retry: retryMedia } = useQuizMedia(quizId, mediaRevision);
   const [roundSettingsOpen, setRoundSettingsOpen] = useState(false);
@@ -216,7 +216,7 @@ export function Rounds({ quizId, targetRound, onPersistedChange, quiz, mediaRevi
         </div><div className="destructive-actions"><button className="subtle danger" disabled={busy} onClick={() => void remove(selected)}>Delete round</button></div>
       </div>}
       {selected && <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-        <Questions quiz={quiz} round={selected} previewRequest={previewRequest} roundNumber={rounds.indexOf(selected) + 1} key={selected.id} quizId={quizId} roundId={selected.id} mediaRevision={mediaRevision} onMediaChange={onMediaChange} targetQuestion={targetRound?.id === selected.id ? targetRound : null} onPersistedChange={onPersistedChange}
+        <Questions timeResetRevision={timeResetRevision} quiz={quiz} round={selected} previewRequest={previewRequest} roundNumber={rounds.indexOf(selected) + 1} key={selected.id} quizId={quizId} roundId={selected.id} mediaRevision={mediaRevision} onMediaChange={onMediaChange} targetQuestion={targetRound?.id === selected.id ? targetRound : null} onPersistedChange={onPersistedChange}
           navigationTarget={questionNavigation} previewOpen={previewOpen} onPreviewOpenChange={open => { setPreviewRequest(0); setPreviewOpen(open); }} problems={problems} />
       </fieldset>}
       </div></div>

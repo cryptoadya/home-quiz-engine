@@ -15,13 +15,14 @@ export type ValidationProblem = {
   pairId?: string;
 };
 
-export type QuizValidation = { ready: boolean; problems: ValidationProblem[] };
+export type QuizValidation = { customTimeCount: number; ready: boolean; problems: ValidationProblem[] };
 
 // Returns null only when the quiz does not exist. Drafts always get a result.
 export function validateQuizReadiness(db: DatabaseSync, quizId: string): QuizValidation | null {
   const quiz = getQuiz(db, quizId);
   if (!quiz) return null;
 
+  let customTimeCount = 0;
   const problems: ValidationProblem[] = [];
   const add = (code: string, message: string, location: Omit<ValidationProblem, 'code' | 'message'> = {}) => {
     problems.push({ code, message, ...location });
@@ -52,6 +53,7 @@ export function validateQuizReadiness(db: DatabaseSync, quizId: string): QuizVal
     const questions = listQuestions(db, round.id);
     if (questions.length === 0) add('ROUND_NO_QUESTIONS', `Round “${roundName}” has no questions`, roundLocation);
     for (const [questionIndex, question] of questions.entries()) {
+      if (question.answerTimeSeconds !== null) customTimeCount++;
       const label = `Question ${questionIndex + 1}`;
       const location = { roundId: round.id, questionId: question.id };
       if (question.type !== 'single_choice' && question.type !== 'yes_no' && question.type !== 'multiple_choice' && question.type !== 'matching') add('QUESTION_TYPE_UNSUPPORTED', `${label} must be Single Choice, Yes / No, Multiple Choice or Matching`, location);
@@ -95,5 +97,5 @@ export function validateQuizReadiness(db: DatabaseSync, quizId: string): QuizVal
       }
     }
   }
-  return { ready: problems.length === 0, problems };
+  return { ready: problems.length === 0, problems, customTimeCount };
 }

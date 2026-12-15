@@ -21,7 +21,7 @@ export type Quiz = {
 type QuizSettings = Pick<Quiz, 'title' | 'themeId' | 'defaultAnswerTimeSeconds' | 'shuffleAnswers'>;
 export type AuthoringTarget = { id: string; questionId?: string; optionId?: string; pairId?: string; code?: string };
 export type ValidationProblem = { code: string; message: string; roundId?: string; questionId?: string; optionId?: string; pairId?: string };
-type QuizValidation = { ready: boolean; problems: ValidationProblem[] };
+type QuizValidation = { customTimeCount: number; ready: boolean; problems: ValidationProblem[] };
 
 async function downloadQuiz(id: string) {
   const response = await fetch(`/api/quizzes/${id}/export`);
@@ -164,6 +164,8 @@ function QuizEditorContent() {
   const [exiting, setExiting] = useState(false);
   const exitPending = useRef(false);
   const [opening, setOpening] = useState(false);
+  const [resettingTimes, setResettingTimes] = useState(false);
+  const [timeResetRevision, setTimeResetRevision] = useState(0);
   const [launchError, setLaunchError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState('');
@@ -228,6 +230,22 @@ function QuizEditorContent() {
     });
   }
 
+  async function resetTimes() {
+    if (!quiz || !window.confirm(`Reset all custom answer times to the quiz default (${quiz.defaultAnswerTimeSeconds} s)? This includes reserve rounds. Started games keep their times.`)) return;
+    setResettingTimes(true);
+    setError('');
+    try {
+      await barrier.flush();
+      await api(`/api/quizzes/${quizId}/reset-answer-times`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
+      });
+      setTimeResetRevision(value => value + 1);
+      setValidation(current => current && { ...current, customTimeCount: 0 });
+      refreshValidation();
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setResettingTimes(false); }
+  }
+
   async function openLobby() {
     setOpening(true);
     setLaunchError('');
@@ -253,7 +271,7 @@ function QuizEditorContent() {
 
   return <ThemeSurface themeId={quiz.themeId} className="admin editor">
     <header className="editor-toolbar">
-      <button className="subtle" disabled={exiting || opening || exporting} onClick={() => void exitEditor()}>← Quiz list</button>
+      <button className="subtle" disabled={resettingTimes || exiting || opening || exporting} onClick={() => void exitEditor()}>← Quiz list</button>
       <div className="editor-heading"><h1>Edit quiz</h1><span className="editor-quiz-title">{quiz.title}</span><span role="status" aria-live="polite">{status === 'Saving...' ? 'Saving…' : status}</span><a className="authoring-button" href="#play-quiz">Play</a></div>
     </header>
     <nav className="authoring-steps" aria-label="Quiz authoring"><a href="#quiz-basics">1. Quiz basics</a><a href="#rounds-questions">2. Rounds & questions</a><a href="#question-preview">3. Preview</a><a href="#play-quiz">4. Play</a></nav>
@@ -276,7 +294,7 @@ function QuizEditorContent() {
         </li>)}</ul>
       </details>}
     </section>
-    <fieldset disabled={opening || exporting || exiting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    <fieldset disabled={resettingTimes || opening || exporting || exiting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
     <section id="quiz-basics" className="authoring-panel" aria-label="Quiz basics"><h2>Quiz basics</h2><div className="fields">
       <label>Title<input value={quiz.title} maxLength={100} onChange={(event) => change({ ...settings, title: event.target.value })} /></label>
       <label>Theme<select value={quiz.themeId} onChange={(event) => change({ ...settings, themeId: event.target.value })}>
@@ -285,20 +303,25 @@ function QuizEditorContent() {
       </select></label>
       {!themes.some(theme => theme.manifest.id === quiz.themeId) && <p>Theme unavailable. Using Default. Select Default to replace this unavailable theme.</p>}
       <details className="authoring-secondary"><summary>Answer settings</summary><div className="fields">
-      <label>Default answer time (seconds)<input type="number" min="1" max="3600" step="1" value={quiz.defaultAnswerTimeSeconds} onChange={(event) => change({ ...settings, defaultAnswerTimeSeconds: Number(event.target.value) })} /></label>
+      <label>Default answer time (seconds)<input type="number" min="1" max="3600" step="1" value={quiz.defaultAnswerTimeSeconds || ''} onChange={(event) => change({ ...settings, defaultAnswerTimeSeconds: Number(event.target.value) })} /></label>
+      {validation && !validationError && <div className="authoring-actions" aria-live="polite">
+        <span>{validation.customTimeCount ? `${validation.customTimeCount} ${validation.customTimeCount === 1 ? 'question uses' : 'questions use'} custom time.` : 'All questions use the quiz default.'}</span>
+        {validation.customTimeCount > 0 && <button className="subtle" disabled={!Number.isInteger(quiz.defaultAnswerTimeSeconds) || quiz.defaultAnswerTimeSeconds < 1 || quiz.defaultAnswerTimeSeconds > 3600}
+          onClick={() => void resetTimes()}>Reset all to quiz default</button>}
+      </div>}
       <label className="checkbox"><input type="checkbox" checked={quiz.shuffleAnswers} onChange={(event) => change({ ...settings, shuffleAnswers: event.target.checked })} /> Shuffle answers</label>
       </div></details>
     </div></section>
-    <Rounds onMediaChange={() => { setMediaRevision(value => value + 1); refreshValidation(); }} quiz={quiz} quizId={quiz.id} mediaRevision={mediaRevision} targetRound={targetRound} problems={validation?.problems} onPersistedChange={refreshValidation} />
-    <MediaManager revision={mediaRevision} key={quiz.id} quizId={quiz.id} disabled={opening || exporting || exiting} onPersistedChange={() => { setMediaRevision(value => value + 1); refreshValidation(); }} />
+    <Rounds timeResetRevision={timeResetRevision} onMediaChange={() => { setMediaRevision(value => value + 1); refreshValidation(); }} quiz={quiz} quizId={quiz.id} mediaRevision={mediaRevision} targetRound={targetRound} problems={validation?.problems} onPersistedChange={refreshValidation} />
+    <MediaManager revision={mediaRevision} key={quiz.id} quizId={quiz.id} disabled={resettingTimes || opening || exporting || exiting} onPersistedChange={() => { setMediaRevision(value => value + 1); refreshValidation(); }} />
     </fieldset>
     <section id="play-quiz" className="authoring-panel" aria-label="Play quiz"><h2>Play</h2>
       <p>When your quiz is ready, open a lobby and invite your players.</p>
-      <div className="authoring-actions"><button onClick={() => void openLobby()} disabled={opening || exporting || exiting || !validation?.ready || Boolean(validationError)}>Open lobby</button></div>
+      <div className="authoring-actions"><button onClick={() => void openLobby()} disabled={resettingTimes || opening || exporting || exiting || !validation?.ready || Boolean(validationError)}>Open lobby</button></div>
       <ScreenCheckPanel quizId={quiz.id} />
       <details className="authoring-secondary"><summary>Export</summary>
         <div className="authoring-actions">
-          <button className="subtle" disabled={exporting || opening || exiting} onClick={async () => {
+          <button className="subtle" disabled={resettingTimes || exporting || opening || exiting} onClick={async () => {
             setExporting(true); setExportNotice(''); setLaunchError('');
             try { await barrier.flush(); await downloadQuiz(quiz.id); setExportNotice('Quiz ZIP downloaded.'); }
             catch (cause) { setLaunchError((cause as Error).message); }
